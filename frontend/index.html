@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=11" />
+  <link rel="stylesheet" href="/static/style.css?v=12" />
 </head>
 <body>
   <header class="topbar">
@@ -610,6 +610,45 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=11"></script>
+  <!-- Modal Peringatan Gambar Bukan Kertas -->
+  <div id="not-paper-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="not-paper-title">
+    <div class="modal-card modal-card-alert">
+      <div class="modal-header">
+        <div>
+          <span class="modal-kicker">PERINGATAN GAMBAR</span>
+          <h2 id="not-paper-title">Gambar Bukan Kertas</h2>
+        </div>
+        <button type="button" id="btn-close-not-paper" class="modal-close" aria-label="Tutup peringatan">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="not-paper-modal-body">
+        <div class="not-paper-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10" />
+            <line x1="12" y1="8" x2="12" y2="12" />
+            <line x1="12" y1="16" x2="12.01" y2="16" />
+          </svg>
+        </div>
+        <div class="not-paper-copy">
+          <p class="not-paper-desc">
+            File yang Anda unggah terdeteksi bukan lembaran kertas. Unggahan tersebut dihapus otomatis agar Anda bisa mengunggah foto kertas lain.
+          </p>
+          <p id="not-paper-reason" class="not-paper-reason"></p>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <span></span>
+        <button type="button" id="btn-ok-not-paper" class="btn-primary modal-cta">Oke</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>

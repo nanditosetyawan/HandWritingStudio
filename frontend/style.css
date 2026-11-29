@@ -628,6 +628,8 @@ body {
   cursor: pointer;
   background: var(--surface);
   transition: border-color 0.15s, background 0.15s;
+  overflow: hidden;
+  max-width: 100%;
 }
 
 .dropzone:hover,
@@ -641,8 +643,18 @@ body {
   flex-direction: column;
   align-items: center;
   gap: 6px;
+  width: 100%;
+  min-width: 0;
   color: var(--text-muted);
   font-size: 13px;
+}
+
+#file-name {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dropzone.has-file .dropzone-content {
@@ -1544,6 +1556,52 @@ textarea {
   padding: 20px 24px 22px;
   display: flex;
   flex-direction: column;
+}
+
+.modal-card-alert {
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+}
+
+.not-paper-modal-body {
+  padding: 22px 24px;
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.not-paper-icon {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  border-radius: 10px;
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.not-paper-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.not-paper-desc {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.not-paper-reason {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
 }
 
 .format-label-row {

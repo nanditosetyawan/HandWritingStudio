@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from typing import Optional
 
 import pipeline
+from paper_detector import NotAPaperError
 from style_manager import list_styles_meta
 
 OUTPUT_DIR = Path(__file__).parent.parent / "output"
@@ -130,6 +131,11 @@ async def detect_paper_endpoint(
     try:
         result = pipeline.detect_only(image_bytes, paper_mode=mode, start_line=start_line)
         return JSONResponse(content=result)
+    except NotAPaperError as e:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": str(e), "code": "NOT_A_PAPER"},
+        )
     except Exception as e:
         raise HTTPException(500, f"Gagal deteksi kertas: {str(e)}")
 

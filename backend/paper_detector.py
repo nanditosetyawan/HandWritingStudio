@@ -27,6 +27,10 @@ _UVDOC_MODEL = None
 _UVDOC_FAILED = False
 
 
+class NotAPaperError(ValueError):
+    """Dilempar ketika gambar yang diunggah tidak terdeteksi sebagai lembaran kertas."""
+
+
 @dataclass
 class PaperDetectionResult:
     warped: np.ndarray            # gambar kertas sudah diluruskan / di-crop
@@ -236,6 +240,44 @@ def _annotate(img: np.ndarray, corners: Optional[np.ndarray],
 MAX_PAPER_DIM = 2600
 
 
+def _validate_is_paper(warped_bgr: np.ndarray, method: str) -> None:
+    """
+    Validasi cepat apakah gambar hasil deteksi benar-benar lembaran kertas
+    (putih/krem/bergaris/blanko) dan bukan ikon aplikasi, foto pemandangan/objek,
+    atau gambar gelap/penuh warna pekat.
+    """
+    h, w = warped_bgr.shape[:2]
+    if h < 32 or w < 32:
+        raise NotAPaperError("Resolusi gambar terlalu kecil untuk diproses sebagai kertas.")
+
+    s = min(240.0 / max(h, w), 1.0)
+    small = cv2.resize(
+        warped_bgr,
+        (max(1, int(round(w * s))), max(1, int(round(h * s)))),
+        interpolation=cv2.INTER_AREA,
+    )
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    sat = hsv[:, :, 1]
+    val = hsv[:, :, 2]
+
+    paper_ratio = float(np.mean((val >= 80) & (sat <= 95)))
+    high_sat_ratio = float(np.mean(sat > 115))
+    med_sat = float(np.median(sat))
+    med_val = float(np.median(val))
+
+    min_paper_ratio = 0.65 if method == "fullframe" else 0.55
+    if (
+        high_sat_ratio > 0.22
+        or med_sat > 72.0
+        or med_val < 85.0
+        or paper_ratio < min_paper_ratio
+    ):
+        raise NotAPaperError(
+            "Gambar yang diunggah terdeteksi bukan lembaran kertas "
+            "(warna terlalu pekat, gelap, atau bukan bidang kertas)."
+        )
+
+
 def detect_paper(image_bytes: bytes, use_uvdoc: bool = True) -> PaperDetectionResult:
     """Deteksi & luruskan kertas dari bytes gambar dengan menjaga ketajaman HD (hingga 2600px)."""
     nparr = np.frombuffer(image_bytes, np.uint8)
@@ -255,6 +297,7 @@ def detect_paper(image_bytes: bytes, use_uvdoc: bool = True) -> PaperDetectionRe
     if use_uvdoc:
         warped_bgr = _try_uvdoc(img)
         if warped_bgr is not None:
+            _validate_is_paper(warped_bgr, "uvdoc")
             preview = _annotate(warped_bgr, None, 1.0, "uvdoc")
             return PaperDetectionResult(
                 warped=warped_bgr,
@@ -275,6 +318,7 @@ def detect_paper(image_bytes: bytes, use_uvdoc: bool = True) -> PaperDetectionRe
         confidence = 0.0
         method = "fullframe"
 
+    _validate_is_paper(warped, method)
     preview = _annotate(img, corners, confidence, method)
     return PaperDetectionResult(
         warped=warped,

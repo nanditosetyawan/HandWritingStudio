@@ -94,6 +94,10 @@ const els = {
   formatCounter: document.getElementById("format-counter"),
   downloadModeHint: document.getElementById("download-mode-hint"),
   downloadErrorBox: document.getElementById("download-error-box"),
+  notPaperModal: document.getElementById("not-paper-modal"),
+  notPaperReason: document.getElementById("not-paper-reason"),
+  btnCloseNotPaper: document.getElementById("btn-close-not-paper"),
+  btnOkNotPaper: document.getElementById("btn-ok-not-paper"),
   errorBox: document.getElementById("error-box"),
   previewTabs: document.getElementById("preview-tabs"),
   btnReloadPreview: document.getElementById("btn-reload-preview"),
@@ -307,17 +311,44 @@ function syncTabUI() {
   });
 }
 
+function clearUploadedFile() {
+  state.file = null;
+  state.paperId = null;
+  state.previews = { result: null, lines: null, paper: null };
+  els.fileInput.value = "";
+  els.fileName.textContent = "Pilih atau seret foto kertas (JPG / PNG)";
+  els.fileName.removeAttribute("title");
+  els.dropzone.classList.remove("has-file");
+  els.statsBar.classList.add("hidden");
+  showError(null);
+  renderActivePreview();
+  updateButtons();
+}
+
+function openNotPaperModal(reasonText) {
+  if (els.notPaperReason) {
+    els.notPaperReason.textContent = reasonText || "";
+  }
+  els.notPaperModal.classList.remove("hidden");
+}
+
+function closeNotPaperModal() {
+  els.notPaperModal.classList.add("hidden");
+}
+
 function setFile(file) {
   if (!file) return;
   state.file = file;
   state.paperId = null;
   els.fileName.textContent = file.name;
+  els.fileName.title = file.name;
   els.dropzone.classList.add("has-file");
   showError(null);
   updateButtons();
 
   const reader = new FileReader();
   reader.onload = (e) => {
+    if (state.file !== file) return;
     state.previews.result = e.target.result;
     if (!els.textInput.value.trim()) {
       state.activeTab = "lines";
@@ -351,7 +382,14 @@ async function detectPaper(showSpinner = true) {
 
     const res = await fetch("/api/detect-paper", { method: "POST", body: fd });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "Gagal deteksi kertas");
+    if (!res.ok) {
+      if (data && data.code === "NOT_A_PAPER") {
+        clearUploadedFile();
+        openNotPaperModal(data.detail);
+        return;
+      }
+      throw new Error(data.detail || "Gagal deteksi kertas");
+    }
 
     state.paperId = data.paper_id;
     state.previews.lines = `data:image/png;base64,${data.line_preview_b64}`;
@@ -953,9 +991,16 @@ els.btnStartWriting.addEventListener("click", closeGuideModal);
 els.guideModal.addEventListener("click", (e) => {
   if (e.target === els.guideModal) closeGuideModal();
 });
+els.btnCloseNotPaper.addEventListener("click", closeNotPaperModal);
+els.btnOkNotPaper.addEventListener("click", closeNotPaperModal);
+els.notPaperModal.addEventListener("click", (e) => {
+  if (e.target === els.notPaperModal) closeNotPaperModal();
+});
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    if (!els.guideModal.classList.contains("hidden")) {
+    if (!els.notPaperModal.classList.contains("hidden")) {
+      closeNotPaperModal();
+    } else if (!els.guideModal.classList.contains("hidden")) {
       closeGuideModal();
     } else if (!els.downloadModal.classList.contains("hidden")) {
       closeDownloadModal();

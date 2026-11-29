@@ -12,13 +12,14 @@ Perbaikan v6:
 """
 
 from __future__ import annotations
+from dataclasses import replace
 from functools import lru_cache
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from typing import List, Tuple, Optional
 
-from variation_injector import VariationInjector, apply_variation_to_image, CharVariation
+from variation_injector import VariationInjector, WordPose, apply_variation_to_image, CharVariation
 from style_manager import resolve_font_path
 
 
@@ -144,10 +145,18 @@ def _measure_word_glyphs(
 
     items = []
     rel_x = 0.0
+    word_pose: Optional[WordPose] = injector.begin_word(word) if hasattr(injector, "begin_word") else None
+    sp_mul = word_pose.spacing_mul if word_pose is not None else 1.0
+    word_len_denom = max(len(word) - 1, 1)
 
-    for char in word:
+    for char_idx, char in enumerate(word):
         glyph_adv = font.getlength(char) if hasattr(font, "getlength") else font_size * 0.5
-        var: CharVariation = injector.next(font_size)
+        char_norm_pos = (char_idx / word_len_denom) if len(word) > 1 else 0.5
+        var: CharVariation = (
+            injector.next(font_size, char=char, word_pose=word_pose, char_norm_pos=char_norm_pos)
+            if word_pose is not None or hasattr(injector, "begin_word")
+            else injector.next(font_size)
+        )
         eff_ss = max(3, int(supersample))
         stroke_hi = var.stroke_hi if eff_ss >= 4 else int(round(var.stroke_hi * eff_ss / 4.0))
         if getattr(injector, "ink_weight", "normal") == "bold":
@@ -182,7 +191,8 @@ def _measure_word_glyphs(
         session_sp = injector.session.spacing_bias if hasattr(injector, "session") else 0.0
         chaos_scale = float(getattr(injector, "chaos", 1.0))
         spacing_jitter = injector.rng.uniform(-char_spacing_v * 0.55, char_spacing_v * 0.85) * chaos_scale + session_sp
-        step = max(base_step + kerning_gap + (base_step * spacing_jitter), 3.0)
+        min_step = (ink_w * 0.72) if style.get("name") == "cursive" else (ink_w * 0.85)
+        step = max((base_step + kerning_gap + (base_step * spacing_jitter)) * sp_mul, min_step, 3.0)
 
         items.append({
             "char_img_raw": char_img_raw,
@@ -193,6 +203,7 @@ def _measure_word_glyphs(
             "ink_left": ink_left,
             "ink_w": ink_w,
             "step": step,
+            "word_dy": 0.0,
         })
         rel_x += step
 
@@ -200,6 +211,14 @@ def _measure_word_glyphs(
     if items:
         last = items[-1]
         word_width = last["rel_x"] + last["ink_w"]
+        if word_pose is not None:
+            word_mid = word_width * 0.5
+            max_dy = max(font_size * 0.14, 1.5)
+            base_word_y = word_pose.word_y_offset_px * font_size
+            for it in items:
+                char_mid = it["rel_x"] + it["ink_w"] * 0.5
+                dy = base_word_y + (char_mid - word_mid) * word_pose.word_tilt_rad
+                it["word_dy"] = float(np.clip(dy, -max_dy, max_dy))
     else:
         word_width = 0.0
 
@@ -254,22 +273,7 @@ def _compose_line_from_words(
 
             # Jika kemiringan lokal garis signifikan (>0.8°), render ulang dengan rotasi mengikuti kurva
             if abs(local_slope) > 0.8:
-                var_sloped = CharVariation(
-                    rotation_deg=var.rotation_deg + local_slope,
-                    baseline_shift_px=var.baseline_shift_px,
-                    scale_x=var.scale_x,
-                    scale_y=var.scale_y,
-                    shear_x=var.shear_x,
-                    ink_opacity=var.ink_opacity,
-                    x_offset_px=var.x_offset_px,
-                    stroke_hi=var.stroke_hi,
-                    morph_delta=var.morph_delta,
-                    elastic_amp=var.elastic_amp,
-                    roughness=var.roughness,
-                    grad_angle=var.grad_angle,
-                    grad_strength=var.grad_strength,
-                    warp_seed=var.warp_seed,
-                )
+                var_sloped = replace(var, rotation_deg=var.rotation_deg + local_slope)
                 char_img = apply_variation_to_image(
                     it["char_img_raw"],
                     var_sloped,
@@ -286,12 +290,12 @@ def _compose_line_from_words(
             paste_x = int(round(char_x + var.x_offset_px - ink_left))
             tilt_dy = injector.line_tilt_offset(char_x) if (injector is not None and hasattr(injector, "line_tilt_offset")) else 0.0
             y_base_canvas = y_base_global - canvas_top_y + tilt_dy
-            paste_y = int(round(y_base_canvas - char_img.height / 2.0 + var.baseline_shift_px + 0.5))
+            paste_y = int(round(y_base_canvas - char_img.height / 2.0 + var.baseline_shift_px + it.get("word_dy", 0.0) + 0.5))
 
             if paste_x >= line_w:
                 continue
 
-            paste_y = max(0, min(paste_y, canvas_h - char_img.height))
+            paste_y = max(0, min(paste_y, max(0, canvas_h - char_img.height)))
             if paste_x + char_img.width > 0:
                 if paste_x < 0:
                     crop_x = -paste_x
