@@ -1,0 +1,32 @@
+{
+  "name": "messy",
+  "description": "Tulisan cepat terburu-buru, deformasi & kemiringan sangat acak",
+  "variation_level": "very_high",
+  "font_file": "fonts/messy.ttf",
+
+  "variation": {
+    "rotation_range": [-12, 12],
+    "baseline_drift_range": [-0.11, 0.11],
+    "size_variation": 0.15,
+    "aspect_jitter": 0.13,
+    "shear_range": [-0.13, 0.13],
+    "ink_opacity_range": [0.78, 1.0],
+    "char_x_jitter": 0.9,
+    "elastic_warp": 0.048,
+    "roughness": 0.35,
+    "char_spacing_variation": 0.10,
+    "word_spacing_variation": 0.14
+  },
+
+  "ink": {
+    "color": [25, 20, 65],
+    "opacity": 0.90
+  },
+
+  "layout": {
+    "font_size_ratio": 0.70,
+    "line_padding_top": 0.07,
+    "char_spacing_extra": 1,
+    "word_spacing_extra": 4
+  }
+}

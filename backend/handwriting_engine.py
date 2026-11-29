@@ -1,0 +1,442 @@
+"""
+handwriting_engine.py  (v6 — Exact Render-Aware Word Wrapping + 4x Supersampling)
+--------------------------------------------------------------------------------
+Perbaikan v6:
+  1. Render-aware exact word-by-word layout:
+     Tidak lagi memakai estimasi lebar font kasar (yang sering membuat baris pindah
+     ke bawah lebih awal padahal masih muat 1–2 kata).
+     Setiap kata di-render terlebih dahulu untuk mengukur lebar tinta aktualnya;
+     kata tetap masuk ke baris yang sama selama muat sampai ~98% lebar area tulis!
+  2. Tetap mendukung 4x supersampling (2x pada live preview), anchor="ls",
+     wave-following y_at(x) & slope_deg_at(x), serta ketebalan `ink_weight`.
+"""
+
+from __future__ import annotations
+from functools import lru_cache
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+from typing import List, Tuple, Optional
+
+from variation_injector import VariationInjector, apply_variation_to_image, CharVariation
+from style_manager import resolve_font_path
+
+
+@lru_cache(maxsize=48)
+def _load_font_cached(font_path_str: str, font_size: int) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(font_path_str, size=font_size)
+
+
+def _calibrate_font_size(style: dict, line_h: int) -> Tuple[ImageFont.FreeTypeFont, int]:
+    """Hitung font_size agar tinggi huruf ('h') mengisi porsi target dari line_h."""
+    font_path = str(resolve_font_path(style))
+    layout = style["layout"]
+    target_h_px = max(line_h * layout.get("font_size_ratio", 0.72) * 1.04, 9.0)
+
+    ref_font = _load_font_cached(font_path, 40)
+    bb = ref_font.getbbox("h") or (0, 0, 20, 28)
+    h_ratio = max((bb[3] - bb[1]) / 40.0, 0.35)
+
+    font_size = max(11, int(round(target_h_px / h_ratio)))
+    return _load_font_cached(font_path, font_size), font_size
+
+
+@lru_cache(maxsize=512)
+def _render_char_hi_alpha(
+    char: str,
+    font_path_str: str,
+    font_size: int,
+    stroke_width_hi: int = 1,
+    morph_delta: int = 0,
+    scale: int = 4,
+) -> np.ndarray:
+    """
+    Cache raw glyph alpha (uint8) pada resolusi tinggi (`font_size * scale`) dengan
+    padding ringkas agar warp & affine cepat namun tidak terpotong, serta baseline
+    selalu tepat di `half_h = canvas_h / 2`.
+    """
+    hi_size = font_size * scale
+    hi_font = _load_font_cached(font_path_str, hi_size)
+    ascent, descent = hi_font.getmetrics()
+
+    bbox = hi_font.getbbox(char, anchor="ls", stroke_width=stroke_width_hi)
+    if bbox is None:
+        bbox = (0, -ascent, hi_size // 2, descent)
+    l, t, r, b = bbox
+    w = max(r - l, 2)
+
+    above = max(-t, 6 * scale)
+    below = max(b, 4 * scale)
+    pad_x = max(w // 6, 4 * scale)
+    pad_y = 4 * scale
+
+    half_h = ((max(above, below) + pad_y + scale - 1) // scale) * scale
+    canvas_w = ((w + pad_x * 2 + scale - 1) // scale) * scale
+    canvas_h = half_h * 2
+
+    # Grayscale mode "L" 4x lebih hemat memori daripada RGBA!
+    img = Image.new("L", (canvas_w, canvas_h), 0)
+    draw = ImageDraw.Draw(img)
+    draw.text(
+        (pad_x - l, half_h),
+        char,
+        font=hi_font,
+        fill=255,
+        anchor="ls",
+        stroke_width=stroke_width_hi,
+        stroke_fill=255,
+    )
+
+    alpha = np.array(img, dtype=np.uint8)
+    if morph_delta != 0 and hi_size >= 40:
+        k = np.ones((2, 2), np.uint8)
+        if morph_delta < 0:
+            alpha = cv2.erode(alpha, k, iterations=1)
+        else:
+            alpha = cv2.dilate(alpha, k, iterations=1)
+    alpha.setflags(write=False)
+    return alpha
+
+
+def _render_char_raw(
+    char: str,
+    font_path_str: str,
+    font_size: int,
+    stroke_width_hi: int = 1,
+    morph_delta: int = 0,
+    scale: int = 4,
+    keep_hires: bool = True,
+):
+    """Wrapper kompatibel yang mengembalikan ndarray hi-res (atau PIL 1x bila keep_hires=False)."""
+    alpha = _render_char_hi_alpha(
+        char, font_path_str, font_size, stroke_width_hi, morph_delta, scale
+    )
+    if keep_hires:
+        return alpha
+
+    h_in, w_in = alpha.shape
+    out_w = max(2, w_in // scale)
+    out_h = max(2, (h_in // scale) // 2 * 2)
+    alpha_1x = cv2.resize(alpha, (out_w, out_h), interpolation=cv2.INTER_AREA)
+    rgba = np.zeros((out_h, out_w, 4), dtype=np.uint8)
+    rgba[:, :, 3] = alpha_1x
+    return Image.fromarray(rgba, "RGBA")
+
+
+def _measure_word_glyphs(
+    word: str,
+    font: ImageFont.FreeTypeFont,
+    font_path_str: str,
+    font_size: int,
+    style: dict,
+    ink_color: Tuple[int, int, int],
+    injector: VariationInjector,
+    supersample: int,
+) -> Tuple[List[dict], float]:
+    """
+    Siapkan glyph tiap huruf dalam satu kata dengan pemrosesan hi-res (`eff_ss >= 3`)
+    hingga tahap transformasi agar hasil tajam tanpa piksel bergerigi.
+    """
+    layout = style["layout"]
+    var_params = style.get("variation", {})
+    char_spacing_v = min(float(var_params.get("char_spacing_variation", 0.08)), 0.12)
+    char_spacing_extra = layout.get("char_spacing_extra", 0)
+
+    items = []
+    rel_x = 0.0
+
+    for char in word:
+        glyph_adv = font.getlength(char) if hasattr(font, "getlength") else font_size * 0.5
+        var: CharVariation = injector.next(font_size)
+        eff_ss = max(3, int(supersample))
+        stroke_hi = var.stroke_hi if eff_ss >= 4 else int(round(var.stroke_hi * eff_ss / 4.0))
+        if getattr(injector, "ink_weight", "normal") == "bold":
+            stroke_hi = max(stroke_hi, 1)
+
+        char_img_raw = _render_char_raw(
+            char,
+            font_path_str,
+            font_size,
+            stroke_width_hi=stroke_hi,
+            morph_delta=var.morph_delta,
+            scale=eff_ss,
+            keep_hires=True,
+        )
+
+        # Render penuh pada resolusi tinggi lalu downsample satu kali
+        char_img = apply_variation_to_image(char_img_raw, var, ink_color, hi_scale=eff_ss)
+        alpha_col = np.any(np.array(char_img, dtype=np.uint8)[:, :, 3] > 24, axis=0)
+        ink_cols = np.where(alpha_col)[0]
+
+        scaled_adv = glyph_adv * var.scale_x
+        if len(ink_cols) > 0:
+            ink_left = int(ink_cols[0])
+            ink_right = int(ink_cols[-1])
+            ink_w = ink_right - ink_left + 1
+        else:
+            ink_left = 0
+            ink_w = max(int(round(scaled_adv)), 4)
+
+        base_step = max(scaled_adv, ink_w * 0.88)
+        kerning_gap = max(font_size * 0.025, 0.6) + char_spacing_extra * 0.6
+        session_sp = injector.session.spacing_bias if hasattr(injector, "session") else 0.0
+        chaos_scale = float(getattr(injector, "chaos", 1.0))
+        spacing_jitter = injector.rng.uniform(-char_spacing_v * 0.55, char_spacing_v * 0.85) * chaos_scale + session_sp
+        step = max(base_step + kerning_gap + (base_step * spacing_jitter), 3.0)
+
+        items.append({
+            "char_img_raw": char_img_raw,
+            "char_img": char_img,
+            "eff_ss": eff_ss,
+            "var": var,
+            "rel_x": rel_x,
+            "ink_left": ink_left,
+            "ink_w": ink_w,
+            "step": step,
+        })
+        rel_x += step
+
+    # Lebar visual aktual kata = ujung kanan huruf terakhir
+    if items:
+        last = items[-1]
+        word_width = last["rel_x"] + last["ink_w"]
+    else:
+        word_width = 0.0
+
+    return items, float(word_width)
+
+
+def _compose_line_from_words(
+    placed_words: List[Tuple[float, List[dict]]],
+    line_region,
+    font_size: int,
+    ink_color: Tuple[int, int, int],
+    injector: Optional[VariationInjector] = None,
+) -> Tuple[Image.Image, int]:
+    """Tempelkan daftar kata (x_start_word, items) ke satu LineRegion mengikuti kurva garis."""
+    line_w = max(line_region.x_end - line_region.x_start, 20)
+    line_h = max(line_region.y_end - line_region.y_start, 10)
+
+    curve_pts = getattr(line_region, "curve_points", None)
+    if curve_pts:
+        min_cy = min(p[1] for p in curve_pts)
+        max_cy = max(p[1] for p in curve_pts)
+    else:
+        base_y = float(getattr(line_region, "y_baseline", line_region.y_end))
+        min_cy = max_cy = base_y
+
+    pad_top = max(int(line_h * 1.75), 30)
+    pad_bot = max(int(line_h * 1.15), 22)
+    canvas_top_y = int(round(min_cy)) - pad_top
+    canvas_bot_y = int(round(max_cy)) + pad_bot
+    canvas_h = max(canvas_bot_y - canvas_top_y, line_h + 36)
+    canvas = Image.new("RGBA", (line_w, canvas_h), (0, 0, 0, 0))
+
+    slope_span = max(font_size * 1.4, 16.0)
+
+    for word_x, items in placed_words:
+        for it in items:
+            var: CharVariation = it["var"]
+            char_x = word_x + it["rel_x"]
+            char_center_x = char_x + it["ink_w"] / 2.0 + var.x_offset_px
+            global_x = line_region.x_start + char_center_x
+
+            if hasattr(line_region, "y_at"):
+                y_base_global = line_region.y_at(global_x)
+            else:
+                y_base_global = float(getattr(line_region, "y_baseline", line_region.y_end))
+
+            local_slope = (
+                line_region.slope_deg_at(global_x, span=slope_span)
+                if hasattr(line_region, "slope_deg_at")
+                else 0.0
+            )
+
+            # Jika kemiringan lokal garis signifikan (>0.8°), render ulang dengan rotasi mengikuti kurva
+            if abs(local_slope) > 0.8:
+                var_sloped = CharVariation(
+                    rotation_deg=var.rotation_deg + local_slope,
+                    baseline_shift_px=var.baseline_shift_px,
+                    scale_x=var.scale_x,
+                    scale_y=var.scale_y,
+                    shear_x=var.shear_x,
+                    ink_opacity=var.ink_opacity,
+                    x_offset_px=var.x_offset_px,
+                    stroke_hi=var.stroke_hi,
+                    morph_delta=var.morph_delta,
+                    elastic_amp=var.elastic_amp,
+                    roughness=var.roughness,
+                    grad_angle=var.grad_angle,
+                    grad_strength=var.grad_strength,
+                    warp_seed=var.warp_seed,
+                )
+                char_img = apply_variation_to_image(
+                    it["char_img_raw"],
+                    var_sloped,
+                    ink_color,
+                    hi_scale=it.get("eff_ss", 1),
+                )
+                alpha_col = np.any(np.array(char_img, dtype=np.uint8)[:, :, 3] > 24, axis=0)
+                ink_cols = np.where(alpha_col)[0]
+                ink_left = int(ink_cols[0]) if len(ink_cols) > 0 else it["ink_left"]
+            else:
+                char_img = it["char_img"]
+                ink_left = it["ink_left"]
+
+            paste_x = int(round(char_x + var.x_offset_px - ink_left))
+            tilt_dy = injector.line_tilt_offset(char_x) if (injector is not None and hasattr(injector, "line_tilt_offset")) else 0.0
+            y_base_canvas = y_base_global - canvas_top_y + tilt_dy
+            paste_y = int(round(y_base_canvas - char_img.height / 2.0 + var.baseline_shift_px + 0.5))
+
+            if paste_x >= line_w:
+                continue
+
+            paste_y = max(0, min(paste_y, canvas_h - char_img.height))
+            if paste_x + char_img.width > 0:
+                if paste_x < 0:
+                    crop_x = -paste_x
+                    if crop_x < char_img.width:
+                        canvas.alpha_composite(char_img, dest=(0, paste_y), source=(crop_x, 0))
+                else:
+                    canvas.alpha_composite(char_img, dest=(paste_x, paste_y))
+
+    return canvas, canvas_top_y
+
+
+def render_line(
+    text: str,
+    line_region,
+    style: dict,
+    ink_color: Tuple[int, int, int] = (20, 20, 80),
+    injector: Optional[VariationInjector] = None,
+    supersample: int = 4,
+) -> Tuple[Image.Image, int]:
+    """Render satu baris teks eksplisit (tanpa wrapping antar baris)."""
+    font_path_str = str(resolve_font_path(style))
+    line_h = max(line_region.y_end - line_region.y_start, 10)
+    font, font_size = _calibrate_font_size(style, line_h)
+    if injector is None:
+        injector = VariationInjector(style)
+
+    layout = style["layout"]
+    var_params = style.get("variation", {})
+    raw_space = font.getlength(" ") if hasattr(font, "getlength") else font_size * 0.42
+    space_w = max(raw_space, font_size * 0.36)
+    word_extra = layout.get("word_spacing_extra", 4)
+    w_var = float(var_params.get("word_spacing_variation", 0.10))
+
+    placed_words = []
+    x_cursor = 6.0
+    chaos_scale = float(getattr(injector, "chaos", 1.0))
+    for idx, word in enumerate(text.split()):
+        if idx > 0:
+            jitter = injector.rng.uniform(-w_var * 0.6, w_var) * chaos_scale
+            x_cursor += max(space_w * (1.0 + jitter) + word_extra, font_size * 0.35)
+        items, word_w = _measure_word_glyphs(
+            word, font, font_path_str, font_size, style, ink_color, injector, supersample
+        )
+        placed_words.append((x_cursor, items))
+        x_cursor += word_w
+
+    return _compose_line_from_words(placed_words, line_region, font_size, ink_color)
+
+
+def render_text_to_lines(
+    text: str,
+    line_regions: list,
+    style: dict,
+    ink_color: Tuple[int, int, int] = (20, 20, 80),
+    seed: Optional[int] = None,
+    start_line: int = 2,
+    ink_weight: str = "normal",
+    supersample: int = 4,
+    chaos: float = 1.0,
+) -> List[Tuple[object, Image.Image, int]]:
+    """
+    Render teks mulai dari baris ke-`start_line` (1-based) dengan wrapping
+    presisi berdasarkan lebar kata ter-render aktual hingga tepi kanan kertas.
+    """
+    if not line_regions:
+        return []
+
+    start_idx = max(0, min(start_line - 1, len(line_regions) - 1))
+    writable_regions = line_regions[start_idx:]
+    if not writable_regions:
+        return []
+
+    injector = VariationInjector(style, seed=seed, ink_weight=ink_weight, chaos=chaos)
+    layout = style["layout"]
+    font_path_str = str(resolve_font_path(style))
+    ref_h = max(writable_regions[0].y_end - writable_regions[0].y_start, 10)
+    font, font_size = _calibrate_font_size(style, ref_h)
+
+    var_params = style.get("variation", {})
+    raw_space = font.getlength(" ") if hasattr(font, "getlength") else font_size * 0.42
+    space_w = max(raw_space, font_size * 0.36)
+    word_extra = layout.get("word_spacing_extra", 4)
+    w_var = float(var_params.get("word_spacing_variation", 0.10))
+
+    raw_paragraphs = text.replace("\r\n", "\n").split("\n")
+    results: List[Tuple[object, Image.Image, int]] = []
+    reg_idx = 0
+
+    for para in raw_paragraphs:
+        if reg_idx >= len(writable_regions):
+            break
+
+        words = para.split()
+        if not words:
+            reg_idx += 1
+            continue
+
+        placed_words: List[Tuple[float, List[dict]]] = []
+        x_cursor = injector.line_start_offset() if hasattr(injector, "line_start_offset") else 6.0
+        word_bias = injector.session.word_space_bias if hasattr(injector, "session") else 1.0
+
+        for word in words:
+            if reg_idx >= len(writable_regions):
+                break
+
+            region = writable_regions[reg_idx]
+            line_w = max(region.x_end - region.x_start, 20)
+            right_limit = line_w - 6.0
+
+            items, word_w = _measure_word_glyphs(
+                word, font, font_path_str, font_size, style, ink_color, injector, supersample
+            )
+
+            if not placed_words:
+                placed_words.append((x_cursor, items))
+                x_cursor += word_w
+            else:
+                chaos_scale = float(getattr(injector, "chaos", 1.0))
+                jitter = injector.rng.uniform(-w_var * 0.6, w_var * 1.1) * chaos_scale
+                sp = max(space_w * word_bias * (1.0 + jitter) + word_extra, font_size * 0.34)
+                if x_cursor + sp + word_w <= right_limit:
+                    x_cursor += sp
+                    placed_words.append((x_cursor, items))
+                    x_cursor += word_w
+                else:
+                    rendered, y_top = _compose_line_from_words(
+                        placed_words, region, font_size, ink_color, injector
+                    )
+                    results.append((region, rendered, y_top))
+                    reg_idx += 1
+
+                    if reg_idx >= len(writable_regions):
+                        placed_words = []
+                        break
+
+                    x_cursor = injector.line_start_offset() if hasattr(injector, "line_start_offset") else 6.0
+                    placed_words = [(x_cursor, items)]
+                    x_cursor += word_w
+
+        if placed_words and reg_idx < len(writable_regions):
+            region = writable_regions[reg_idx]
+            rendered, y_top = _compose_line_from_words(
+                placed_words, region, font_size, ink_color, injector
+            )
+            results.append((region, rendered, y_top))
+            reg_idx += 1
+
+    return results

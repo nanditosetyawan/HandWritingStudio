@@ -1,0 +1,144 @@
+"""
+composer.py  (v2 — Support Overflow Y-Offset & In-Memory Fast Preview)
+-----------------------------------------------------------------------
+Overlay tulisan tangan ke atas gambar kertas asli.
+"""
+
+from __future__ import annotations
+import io
+import base64
+import uuid
+import datetime
+import zipfile
+from pathlib import Path
+from typing import List, Tuple, Optional, Sequence
+from PIL import Image, ImageFilter
+
+OUTPUT_DIR = Path(__file__).parent.parent / "output"
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _cv2_to_pil(cv2_img) -> Image.Image:
+    import cv2
+    rgb = cv2.cvtColor(cv2_img, cv2.COLOR_BGR2RGB)
+    return Image.fromarray(rgb)
+
+
+def _build_composited_image(
+    paper_img,
+    rendered_lines: List[Tuple],
+) -> Image.Image:
+    """Bangun gambar RGB final dengan overlay tulisan di atas kertas."""
+    if not isinstance(paper_img, Image.Image):
+        paper_pil = _cv2_to_pil(paper_img)
+    else:
+        paper_pil = paper_img.convert("RGB")
+
+    paper_w, paper_h = paper_pil.size
+    overlay = Image.new("RGBA", (paper_w, paper_h), (0, 0, 0, 0))
+
+    for item in rendered_lines:
+        if len(item) == 3:
+            region, rendered_rgba, y_top = item
+        else:
+            region, rendered_rgba = item
+            y_top = region.y_start
+
+        if rendered_rgba is None:
+            continue
+
+        paste_x = region.x_start
+        paste_y = y_top
+        rw, rh = rendered_rgba.size
+
+        # Crop aman kalau melewati batas kertas
+        crop_l = max(0, -paste_x)
+        crop_t = max(0, -paste_y)
+        crop_r = min(rw, paper_w - paste_x)
+        crop_b = min(rh, paper_h - paste_y)
+
+        if crop_r <= crop_l or crop_b <= crop_t:
+            continue
+
+        patch = rendered_rgba.crop((crop_l, crop_t, crop_r, crop_b))
+        dst_x = max(0, paste_x)
+        dst_y = max(0, paste_y)
+        overlay.alpha_composite(patch, dest=(dst_x, dst_y))
+
+    # Boost alpha halus tanpa GaussianBlur agar tepi tinta di gambar HD tetap tajam
+    r, g, b, a = overlay.split()
+    a = a.point(lambda p: min(255, int(p * 1.12)))
+    overlay = Image.merge("RGBA", (r, g, b, a))
+
+    result = Image.alpha_composite(paper_pil.convert("RGBA"), overlay)
+    return result.convert("RGB")
+
+
+def compose(
+    paper_img,
+    rendered_lines: List[Tuple],
+    paper_detection_result=None,
+    output_filename: Optional[str] = None,
+    jpeg_quality: int = 96,
+) -> Path:
+    """Composite dan simpan hasil HD ke folder output/ (JPG + PNG + PDF)."""
+    result_rgb = _build_composited_image(paper_img, rendered_lines)
+
+    if output_filename is None:
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        uid = str(uuid.uuid4())[:6]
+        output_filename = f"result_{ts}_{uid}"
+
+    out_path = OUTPUT_DIR / f"{output_filename}.jpg"
+    result_rgb.save(str(out_path), "JPEG", quality=jpeg_quality, subsampling=0, optimize=True)
+
+    png_path = OUTPUT_DIR / f"{output_filename}.png"
+    result_rgb.save(str(png_path), "PNG", compress_level=6)
+
+    pdf_path = OUTPUT_DIR / f"{output_filename}.pdf"
+    result_rgb.save(str(pdf_path), "PDF", resolution=200.0, quality=jpeg_quality, subsampling=0)
+
+    return out_path
+
+
+def build_zip_bundle(stem_path: Path, formats: Sequence[str]) -> Path:
+    """Kemas format terpilih (png/jpg/pdf) dari `stem_path` menjadi satu arsip .zip."""
+    valid = []
+    seen = set()
+    for fmt in formats:
+        f = fmt.strip().lower()
+        if f in ("png", "jpg", "pdf") and f not in seen:
+            seen.add(f)
+            valid.append(f)
+
+    if len(valid) < 2:
+        raise ValueError("Minimal pilih 2 format untuk membuat arsip ZIP.")
+
+    zip_path = stem_path.with_suffix(".zip")
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for f in valid:
+            target = stem_path.with_suffix(f".{f}")
+            if target.exists():
+                zf.write(target, arcname=target.name)
+
+    return zip_path
+
+
+def compose_preview(
+    paper_img,
+    rendered_lines: List[Tuple],
+    max_size: int = 1650,
+) -> str:
+    """Buat preview HD cepat (base64 JPEG 4:4:4 tanpa chroma blur) tanpa menulis ke disk."""
+    result_rgb = _build_composited_image(paper_img, rendered_lines)
+
+    w, h = result_rgb.size
+    scale = min(max_size / w, max_size / h, 1.0)
+    if scale < 1.0:
+        result_rgb = result_rgb.resize(
+            (int(w * scale), int(h * scale)), Image.LANCZOS
+        )
+
+    buf = io.BytesIO()
+    result_rgb.save(buf, "JPEG", quality=94, subsampling=0, optimize=True)
+    return base64.b64encode(buf.getvalue()).decode()

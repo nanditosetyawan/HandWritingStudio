@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HandWriting — Digital Ink Studio</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23202124'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='Inter,Segoe UI,Arial,sans-serif' font-size='13.5' font-weight='700' letter-spacing='-0.4' fill='%23ffffff'%3EHW%3C/text%3E%3C/svg%3E"
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/style.css?v=11" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark">HW</span>
+        <span class="brand-name">HandWriting</span>
+      </div>
+      <nav class="topbar-nav">
+        <div class="api-status-wrap">
+          <button
+            type="button"
+            id="btn-help"
+            class="info-circle-btn"
+            aria-label="Petunjuk"
+            data-tooltip="Petunjuk"
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="4.2" r="1.15" fill="currentColor" />
+              <path d="M8 7.1V12.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            </svg>
+          </button>
+          <span id="api-status" class="status-pill">Memeriksa API...</span>
+        </div>
+        <a href="/docs" target="_blank" class="nav-link">API Docs</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="grid">
+      <!-- Left: Controls -->
+      <section class="panel controls">
+        <div class="controls-header" role="tablist" aria-label="Mode Pengaturan Kertas">
+          <button
+            type="button"
+            id="tab-btn-controls"
+            class="folder-tab active"
+            data-left-tab="controls"
+            role="tab"
+            aria-selected="true"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" stroke-linecap="round" />
+              <circle cx="5.5" cy="4.5" r="1.4" fill="currentColor" />
+              <circle cx="10.5" cy="8" r="1.4" fill="currentColor" />
+              <circle cx="6.5" cy="11.5" r="1.4" fill="currentColor" />
+            </svg>
+            <span>Control Panel</span>
+          </button>
+
+          <button
+            type="button"
+            id="tab-btn-filter"
+            class="folder-tab"
+            data-left-tab="filter"
+            role="tab"
+            aria-selected="false"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M2 3.5h12l-4.5 5.2v3.6l-3 1.4V8.7L2 3.5Z" stroke-linejoin="round" />
+            </svg>
+            <span>Filter</span>
+          </button>
+        </div>
+
+        <div class="controls-body">
+          <!-- Tab 1: Control Panel -->
+          <div id="pane-controls" class="left-pane">
+            <!-- 1. Upload -->
+            <div class="field-group">
+              <label class="field-label">1. Gambar Kertas</label>
+              <div id="dropzone" class="dropzone" tabindex="0">
+                <input type="file" id="file-input" accept="image/*" hidden />
+                <div class="dropzone-content" id="dropzone-content">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="17 8 12 3 7 8" />
+                    <line x1="12" y1="3" x2="12" y2="15" />
+                  </svg>
+                  <span id="file-name">Pilih atau seret foto kertas (JPG / PNG)</span>
+                </div>
+              </div>
+              <div class="row-between mt-8">
+                <div class="pill-group" id="mode-group">
+                  <button type="button" class="pill active" data-mode="auto">Auto</button>
+                  <button type="button" class="pill" data-mode="ruled">Bergaris</button>
+                  <button type="button" class="pill" data-mode="blank">Blanko</button>
+                </div>
+                <button type="button" id="btn-detect" class="btn-outline btn-sm" disabled>
+                  Deteksi Garis
+                </button>
+              </div>
+              <div class="row-between mt-8">
+                <label class="hint" for="start-line-input">Mulai tulis dari baris ke-</label>
+                <input type="number" id="start-line-input" class="input-compact" min="1" value="2" />
+              </div>
+            </div>
+
+            <!-- 2. Text -->
+            <div class="field-group">
+              <div class="row-between">
+                <label class="field-label" for="text-input">2. Teks</label>
+                <span class="hint" id="line-count">0 baris</span>
+              </div>
+              <textarea
+                id="text-input"
+                rows="6"
+                placeholder="Ketik di sini — setiap huruf langsung muncul realtime di kertas..."
+              ></textarea>
+            </div>
+
+            <!-- 3. Style -->
+            <div class="field-group">
+              <label class="field-label">3. Gaya Tulisan</label>
+              <div class="style-grid" id="style-grid">
+                <!-- Diisi otomatis dari /api/styles -->
+              </div>
+            </div>
+
+            <!-- 4. Ketebalan Tinta -->
+            <div class="field-group">
+              <label class="field-label">4. Ketebalan Tinta</label>
+              <div class="pill-group weight-group" id="weight-group">
+                <button type="button" class="pill" data-weight="thin">Tipis</button>
+                <button type="button" class="pill active" data-weight="normal">Normal</button>
+                <button type="button" class="pill" data-weight="bold">Bold</button>
+              </div>
+            </div>
+
+            <!-- 5. Ink & Seed -->
+            <div class="field-group">
+              <div class="row-split">
+                <div>
+                  <label class="field-label">5. Warna Tinta</label>
+                  <div class="swatch-row" id="swatch-row">
+                    <button type="button" class="swatch active" data-color="#141450" style="background:#141450" title="Biru Tinta"></button>
+                    <button type="button" class="swatch" data-color="#111111" style="background:#111111" title="Hitam"></button>
+                    <button type="button" class="swatch" data-color="#444444" style="background:#444444" title="Pensil"></button>
+                    <button type="button" class="swatch" data-color="#7f1d1d" style="background:#7f1d1d" title="Merah"></button>
+                    <input type="color" id="ink-picker" value="#141450" title="Pilih warna custom" />
+                  </div>
+                </div>
+                <div>
+                  <label class="field-label" for="seed-input">Seed Variasi</label>
+                  <div class="seed-row">
+                    <input type="number" id="seed-input" placeholder="Acak" />
+                    <button type="button" id="btn-random-seed" class="btn-outline btn-sm" title="Variasi baru">
+                      Acak
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="chaos-box" id="chaos-box">
+                <div class="chaos-header">
+                  <label class="chaos-title" for="chaos-slider">Intensitas Acak</label>
+                  <div class="chaos-actions">
+                    <span id="chaos-value-badge" class="chaos-badge">Bebas · 100%</span>
+                    <button
+                      type="button"
+                      id="btn-chaos-auto"
+                      class="pill-toggle active"
+                      aria-pressed="true"
+                      title="Auto aktif: Acak seed bebas 100%. Matikan Auto untuk mengaktifkan batas slider."
+                    >
+                      Auto
+                    </button>
+                  </div>
+                </div>
+                <div class="chaos-slider-wrap disabled" id="chaos-slider-wrap" title="Matikan tombol Auto untuk mengatur batas persentase acak">
+                  <input
+                    type="range"
+                    id="chaos-slider"
+                    class="chaos-range"
+                    min="25"
+                    max="100"
+                    step="5"
+                    value="65"
+                    disabled
+                  />
+                  <div class="chaos-ticks">
+                    <span>25% Rapi</span>
+                    <span>60% Seimbang</span>
+                    <span>100% Ekstrem</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Download Action -->
+            <div class="download-bar">
+              <button type="button" id="btn-download" class="btn-primary" disabled>
+                Download Hasil
+              </button>
+            </div>
+
+            <div id="error-box" class="error-box hidden"></div>
+          </div>
+
+          <!-- Tab 2: Filter Kertas -->
+          <div id="pane-filter" class="left-pane filter-pane hidden">
+            <div class="filter-section-head">
+              <div>
+                <label class="field-label" style="margin-bottom: 2px;">Filter Pencahayaan &amp; Warna Kertas</label>
+                <p class="hint">Ubah suasana kertas seketika di pratinjau kanan tanpa mengurangi ketajaman huruf.</p>
+              </div>
+            </div>
+
+            <div class="filter-grid" id="filter-grid">
+              <button type="button" class="filter-card active" data-filter="none">
+                <span class="filter-swatch swatch-none" aria-hidden="true">
+                  <span class="mini-line"></span>
+                  <span class="mini-line"></span>
+                  <span class="mini-line"></span>
+                </span>
+                <span class="filter-meta">
+                  <span class="filter-title">Asli</span>
+                  <span class="filter-sub">Tanpa perubahan warna</span>
+                </span>
+              </button>
+
+              <button type="button" class="filter-card" data-filter="scan">
+                <span class="filter-swatch swatch-scan" aria-hidden="true">
+                  <span class="mini-line"></span>
+                  <span class="mini-line"></span>
+                  <span class="mini-line"></span>
+                  <span class="swatch-chip">SCAN</span>
+                </span>
+                <span class="filter-meta">
+                  <span class="filter-title">Scan Fotokopi</span>
+                  <span class="filter-sub">Putih kontras, hitam pekat</span>
+                </span>
+              </button>
+
+              <button type="button" class="filter-card" data-filter="bright">
+                <span class="filter-swatch swatch-bright" aria-hidden="true">
+                  <span class="mini-line"></span>
+                  <span class="mini-line"></span>
+                  <span class="mini-line"></span>
+                </span>
+                <span class="filter-meta">
+                  <span class="filter-title">Putih Cerah</span>
+                  <span class="filter-sub">Hapus bayangan redup</span>
+                </span>
+              </button>
+
+              <button type="button" class="filter-card" data-filter="warm">
+                <span class="filter-swatch swatch-warm" aria-hidden="true">
+                  <span class="mini-line"></span>
+                  <span class="mini-line"></span>
+                  <span class="mini-line"></span>
+                </span>
+                <span class="filter-meta">
+                  <span class="filter-title">Kertas Kuning</span>
+                  <span class="filter-sub">Nuansa hangat krem</span>
+                </span>
+              </button>
+
+              <button type="button" class="filter-card" data-filter="cool">
+                <span class="filter-swatch swatch-cool" aria-hidden="true">
+                  <span class="mini-line"></span>
+                  <span class="mini-line"></span>
+                  <span class="mini-line"></span>
+                </span>
+                <span class="filter-meta">
+                  <span class="filter-title">Biru Sejuk</span>
+                  <span class="filter-sub">Cahaya putih kebiruan</span>
+                </span>
+              </button>
+
+              <button type="button" class="filter-card" data-filter="contrast">
+                <span class="filter-swatch swatch-contrast" aria-hidden="true">
+                  <span class="mini-line"></span>
+                  <span class="mini-line"></span>
+                  <span class="mini-line"></span>
+                </span>
+                <span class="filter-meta">
+                  <span class="filter-title">Kontras Tajam</span>
+                  <span class="filter-sub">Pertegas garis &amp; serat</span>
+                </span>
+              </button>
+            </div>
+
+            <div class="opacity-box" id="opacity-box">
+              <div class="chaos-header">
+                <label class="chaos-title" for="filter-opacity-slider">Opacity Filter</label>
+                <span id="filter-opacity-badge" class="chaos-badge">100%</span>
+              </div>
+              <div class="chaos-slider-wrap disabled" id="filter-opacity-wrap">
+                <input
+                  type="range"
+                  id="filter-opacity-slider"
+                  class="chaos-range"
+                  min="0"
+                  max="100"
+                  step="5"
+                  value="100"
+                  disabled
+                />
+                <div class="chaos-ticks">
+                  <span>0% Asli</span>
+                  <span>50% Lembut</span>
+                  <span>100% Penuh</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="adjust-section">
+              <div class="adjust-section-head">
+                <label class="field-label" style="margin-bottom: 0;">Penyesuaian Detail</label>
+                <span class="hint">Campur bebas dengan preset</span>
+              </div>
+
+              <div class="adjust-grid">
+                <div class="adjust-card" id="card-contrast">
+                  <div class="adjust-card-head">
+                    <span class="adjust-label">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <circle cx="8" cy="8" r="6" />
+                        <path d="M8 2a6 6 0 0 1 0 12V2Z" fill="currentColor" stroke="none" />
+                      </svg>
+                      Kontras
+                    </span>
+                    <span id="badge-contrast" class="adjust-val">0%</span>
+                  </div>
+                  <div class="bi-range-wrap">
+                    <span class="bi-center-tick" aria-hidden="true"></span>
+                    <input type="range" id="slider-contrast" class="chaos-range bi-range" min="-100" max="100" step="5" value="0" />
+                  </div>
+                </div>
+
+                <div class="adjust-card" id="card-brightness">
+                  <div class="adjust-card-head">
+                    <span class="adjust-label">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <circle cx="8" cy="8" r="3" />
+                        <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" stroke-linecap="round" />
+                      </svg>
+                      Cahaya
+                    </span>
+                    <span id="badge-brightness" class="adjust-val">0%</span>
+                  </div>
+                  <div class="bi-range-wrap">
+                    <span class="bi-center-tick" aria-hidden="true"></span>
+                    <input type="range" id="slider-brightness" class="chaos-range bi-range" min="-100" max="100" step="5" value="0" />
+                  </div>
+                </div>
+
+                <div class="adjust-card" id="card-shadows">
+                  <div class="adjust-card-head">
+                    <span class="adjust-label">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <path d="M12.5 9.8A5 5 0 0 1 6.2 3.5a5.5 5.5 0 1 0 6.3 6.3Z" stroke-linejoin="round" />
+                      </svg>
+                      Bayangan
+                    </span>
+                    <span id="badge-shadows" class="adjust-val">0%</span>
+                  </div>
+                  <div class="bi-range-wrap">
+                    <span class="bi-center-tick" aria-hidden="true"></span>
+                    <input type="range" id="slider-shadows" class="chaos-range bi-range" min="-100" max="100" step="5" value="0" />
+                  </div>
+                </div>
+
+                <div class="adjust-card" id="card-saturation">
+                  <div class="adjust-card-head">
+                    <span class="adjust-label">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <path d="M8 2.2S4 6.6 4 9.6a4 4 0 0 0 8 0c0-3-4-7.4-4-7.4Z" stroke-linejoin="round" />
+                      </svg>
+                      Saturasi
+                    </span>
+                    <span id="badge-saturation" class="adjust-val">0%</span>
+                  </div>
+                  <div class="bi-range-wrap">
+                    <span class="bi-center-tick" aria-hidden="true"></span>
+                    <input type="range" id="slider-saturation" class="chaos-range bi-range" min="-100" max="100" step="5" value="0" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="filter-reset-bar">
+              <button type="button" id="btn-filter-reset" class="btn-danger-full" disabled>
+                Reset Filter
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Preview -->
+      <section class="panel preview-panel">
+        <div class="preview-header">
+          <div class="tabs" id="preview-tabs">
+            <button type="button" class="tab active" data-tab="result">Hasil</button>
+            <button type="button" class="tab" data-tab="lines">Deteksi Garis</button>
+            <button type="button" class="tab" data-tab="paper">Deteksi Kertas</button>
+          </div>
+          <div class="preview-actions">
+            <span id="live-badge" class="live-badge hidden">Menyinkronkan...</span>
+            <button type="button" id="btn-reload-preview" class="btn-outline btn-sm btn-icon" title="Muat ulang hasil / deteksi" disabled>
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6" stroke-linecap="round" />
+                <polyline points="13.5 2.4 13.5 5.2 10.7 5.2" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span>Reload</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="preview-stage" id="preview-stage">
+          <div class="empty-state" id="empty-state">
+            <p>Upload gambar kertas untuk memulai.</p>
+            <span>Setelah kertas terbaca, setiap ketikan, gaya, ketebalan, warna, &amp; seed berubah realtime di sini.</span>
+          </div>
+          <img id="preview-img" class="hidden" alt="Preview" />
+          <div id="loading-overlay" class="loading-overlay hidden">
+            <div class="spinner"></div>
+            <span>Mendeteksi kertas &amp; garis...</span>
+          </div>
+        </div>
+
+        <div class="stats-bar hidden" id="stats-bar">
+          <span id="stat-lines">-</span>
+          <span id="stat-conf">-</span>
+          <span id="stat-style">-</span>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Modal Petunjuk Interaktif -->
+  <div id="guide-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="guide-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <span class="modal-kicker">PANDUAN PENGGUNAAN</span>
+          <h2 id="guide-title">Menulis di Kertas secara Realtime</h2>
+        </div>
+        <button type="button" id="btn-close-guide" class="modal-close" aria-label="Tutup petunjuk">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7">
+            <path d="M3.5 3.5L12.5 12.5M12.5 3.5L3.5 12.5" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <!-- Left: Langkah Panduan -->
+        <div class="guide-steps">
+          <div class="guide-step" data-step="0">
+            <span class="step-num">01</span>
+            <div>
+              <h3>Upload Foto Kertas</h3>
+              <p>Seret atau pilih foto buku bergaris, HVS, maupun kertas agak melengkung. Garis otomatis dilacak dari <strong>baris ke-2</strong> (bisa diubah sesuai kebutuhan).</p>
+            </div>
+          </div>
+
+          <div class="guide-step" data-step="1">
+            <span class="step-num">02</span>
+            <div>
+              <h3>Ketik Langsung — Otomatis Muncul</h3>
+              <p>Setiap karakter yang Anda ketik langsung dirender mengikuti lengkungan garis kertas di panel kanan. Tekan <kbd>Enter</kbd> untuk ganti baris manual.</p>
+            </div>
+          </div>
+
+          <div class="guide-step" data-step="2">
+            <span class="step-num">03</span>
+            <div>
+              <h3>Ubah Gaya, Tebal, Warna &amp; Seed Instan</h3>
+              <p>Klik <strong>Casual / Cursive / Messy / Neat</strong>, <strong>Tipis / Normal / Bold</strong>, warna tinta, atau <strong>Acak</strong> — pratinjau langsung berubah seketika. Bentuk tiap huruf dibuat unik alami.</p>
+            </div>
+          </div>
+
+          <div class="guide-step" data-step="3">
+            <span class="step-num">04</span>
+            <div>
+              <h3>Simpan Resolusi Penuh</h3>
+              <p>Klik <strong>Download Hasil</strong> lalu pilih format <strong>PNG</strong>, <strong>JPG</strong>, atau <strong>PDF</strong>. Salinan otomatis juga tersimpan di folder <code>output/</code>.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Animasi Mengetik Live -->
+        <div class="guide-demo">
+          <div class="demo-bar">
+            <span class="demo-phase-label" id="demo-phase-label">Simulasi Ketik Realtime</span>
+            <span class="demo-chip" id="demo-chip">Casual · Normal</span>
+          </div>
+
+          <div class="demo-input-box">
+            <span class="demo-input-tag">Input</span>
+            <span class="demo-typed-text" id="demo-typed-source"></span><span class="demo-caret"></span>
+          </div>
+
+          <div class="demo-paper" id="demo-paper">
+            <div class="demo-paper-fold"></div>
+            <div class="demo-paper-lines">
+              <div class="demo-line demo-line-header">
+                <span class="demo-line-idx">1</span>
+                <span class="demo-line-hint">Header dilewati</span>
+              </div>
+              <div class="demo-line">
+                <span class="demo-line-idx">2</span>
+                <span class="demo-ink-row" id="demo-ink-row-1"></span>
+              </div>
+              <div class="demo-line">
+                <span class="demo-line-idx">3</span>
+                <span class="demo-ink-row" id="demo-ink-row-2"></span>
+              </div>
+              <div class="demo-line">
+                <span class="demo-line-idx">4</span>
+                <span class="demo-ink-row" id="demo-ink-row-3"></span>
+              </div>
+              <div class="demo-line">
+                <span class="demo-line-idx">5</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="demo-legend">
+            <span class="legend-item">Gaya: <strong id="demo-meta-style">Casual</strong></span>
+            <span class="legend-item">Tebal: <strong id="demo-meta-weight">Normal</strong></span>
+            <span class="legend-item">Seed: <strong id="demo-meta-seed">48219</strong></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <span class="modal-foot-note">100% diproses lokal di perangkat Anda</span>
+        <button type="button" id="btn-start-writing" class="btn-primary modal-cta">Mulai Menulis</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Konfirmasi Download -->
+  <div id="download-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="download-modal-title">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-header">
+        <div>
+          <span class="modal-kicker">KONFIRMASI DOWNLOAD</span>
+          <h2 id="download-modal-title">Pilih Format Unduhan</h2>
+        </div>
+        <button type="button" id="btn-close-download" class="modal-close" aria-label="Tutup konfirmasi download">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7">
+            <path d="M3.5 3.5L12.5 12.5M12.5 3.5L3.5 12.5" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="download-modal-body">
+        <div class="format-label-row">
+          <span class="field-label" style="margin-bottom: 0;">Pilih Format File</span>
+          <span id="format-counter" class="format-counter">0/3</span>
+        </div>
+
+        <div class="format-grid" id="format-grid">
+          <button type="button" class="format-card" data-format="png" aria-pressed="false">
+            <span class="format-card-top">
+              <span class="format-card-title">PNG</span>
+              <span class="format-card-tag">Lossless</span>
+            </span>
+            <span class="format-card-sub">Ketajaman maksimal tanpa kompresi</span>
+          </button>
+
+          <button type="button" class="format-card" data-format="jpg" aria-pressed="false">
+            <span class="format-card-top">
+              <span class="format-card-title">JPG</span>
+              <span class="format-card-tag">Ringkas</span>
+            </span>
+            <span class="format-card-sub">Ukuran lebih kecil &amp; cepat dikirim</span>
+          </button>
+
+          <button type="button" class="format-card" data-format="pdf" aria-pressed="false">
+            <span class="format-card-top">
+              <span class="format-card-title">PDF</span>
+              <span class="format-card-tag">Dokumen</span>
+            </span>
+            <span class="format-card-sub">Siap cetak &amp; dikumpulkan</span>
+          </button>
+        </div>
+
+        <p id="download-mode-hint" class="download-mode-hint">
+          Pilih 1 format untuk file langsung, atau lebih dari 1 untuk diunduh sebagai arsip ZIP.
+        </p>
+
+        <div id="download-error-box" class="error-box hidden"></div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" id="btn-cancel-download" class="btn-outline">Batal</button>
+        <button type="button" id="btn-confirm-download" class="btn-primary modal-cta" disabled>Pilih Format</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=11"></script>
+</body>
+</html>

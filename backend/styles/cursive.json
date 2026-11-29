@@ -1,0 +1,32 @@
+{
+  "name": "cursive",
+  "description": "Tulisan sambung miring kanan dengan lengkungan hidup per huruf",
+  "variation_level": "medium",
+  "font_file": "fonts/cursive.ttf",
+
+  "variation": {
+    "rotation_range": [-5, 5],
+    "baseline_drift_range": [-0.05, 0.05],
+    "size_variation": 0.08,
+    "aspect_jitter": 0.07,
+    "shear_range": [-0.11, -0.02],
+    "ink_opacity_range": [0.87, 1.0],
+    "char_x_jitter": 0.4,
+    "elastic_warp": 0.025,
+    "roughness": 0.16,
+    "char_spacing_variation": 0.06,
+    "word_spacing_variation": 0.08
+  },
+
+  "ink": {
+    "color": [15, 10, 85],
+    "opacity": 0.95
+  },
+
+  "layout": {
+    "font_size_ratio": 0.73,
+    "line_padding_top": 0.05,
+    "char_spacing_extra": 0,
+    "word_spacing_extra": 4
+  }
+}

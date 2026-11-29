@@ -1,0 +1,32 @@
+{
+  "name": "neat",
+  "description": "Tulisan rapi tapi tetap terasa tangan & tidak seragam kaku",
+  "variation_level": "medium",
+  "font_file": "fonts/neat.ttf",
+
+  "variation": {
+    "rotation_range": [-4, 4],
+    "baseline_drift_range": [-0.04, 0.04],
+    "size_variation": 0.06,
+    "aspect_jitter": 0.05,
+    "shear_range": [-0.04, 0.04],
+    "ink_opacity_range": [0.90, 1.0],
+    "char_x_jitter": 0.4,
+    "elastic_warp": 0.020,
+    "roughness": 0.12,
+    "char_spacing_variation": 0.05,
+    "word_spacing_variation": 0.06
+  },
+
+  "ink": {
+    "color": [10, 10, 90],
+    "opacity": 0.97
+  },
+
+  "layout": {
+    "font_size_ratio": 0.74,
+    "line_padding_top": 0.04,
+    "char_spacing_extra": 1,
+    "word_spacing_extra": 4
+  }
+}

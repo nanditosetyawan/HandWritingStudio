@@ -1,0 +1,361 @@
+"""
+pipeline.py  (v4 — Pre-scaled Live Preview Cache + Disk Fallback + Fast Render)
+------------------------------------------------------------------------------
+"""
+
+from __future__ import annotations
+import hashlib
+import pickle
+import tempfile
+from collections import OrderedDict
+from pathlib import Path
+from typing import List, Optional, Tuple
+from PIL import Image
+
+from paper_detector import detect_paper, PaperDetectionResult
+from paper_filter import apply_paper_filter, VALID_FILTERS, _safe_unit
+from line_detector import detect_lines, annotate_lines, LineRegion
+from style_manager import load_style
+from variation_injector import pick_filtered_seed
+from handwriting_engine import render_text_to_lines
+from composer import compose, compose_preview, build_zip_bundle, _cv2_to_pil
+
+
+_MAX_CACHE = 8
+_PAPER_CACHE: OrderedDict[str, dict] = OrderedDict()
+_DISK_CACHE_DIR = Path(tempfile.gettempdir()) / "hw_paper_cache_v5"
+_DISK_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _make_paper_id(image_bytes: bytes, paper_mode: str) -> str:
+    h = hashlib.sha256()
+    h.update(image_bytes)
+    h.update(paper_mode.encode("utf-8"))
+    return h.hexdigest()[:16]
+
+
+def _build_preview_bundle(warped_bgr, line_regions: List[LineRegion], max_size: int = 1650):
+    """Pre-scale gambar kertas ke resolusi HD (hingga 1650px) untuk live preview tajam."""
+    paper_pil = _cv2_to_pil(warped_bgr)
+    w, h = paper_pil.size
+    scale = min(max_size / w, max_size / h, 1.0)
+    if scale < 1.0:
+        preview_pil = paper_pil.resize((max(1, int(round(w * scale))), max(1, int(round(h * scale)))), Image.LANCZOS)
+    else:
+        preview_pil = paper_pil
+
+    scaled_regions: List[LineRegion] = []
+    for r in line_regions:
+        scaled_regions.append(
+            LineRegion(
+                y_start=int(round(r.y_start * scale)),
+                y_end=max(int(round(r.y_end * scale)), int(round(r.y_start * scale)) + 6),
+                x_start=int(round(r.x_start * scale)),
+                x_end=max(int(round(r.x_end * scale)), int(round(r.x_start * scale)) + 20),
+                confidence=r.confidence,
+                index=r.index,
+                y_baseline=int(round(r.y_baseline * scale)),
+                curve_points=[(int(round(px * scale)), round(py * scale, 2)) for px, py in r.curve_points],
+            )
+        )
+    return preview_pil, scaled_regions
+
+
+def _cache_put(paper_id: str, entry: dict) -> None:
+    if paper_id in _PAPER_CACHE:
+        _PAPER_CACHE.move_to_end(paper_id)
+    _PAPER_CACHE[paper_id] = entry
+    while len(_PAPER_CACHE) > _MAX_CACHE:
+        _PAPER_CACHE.popitem(last=False)
+
+    try:
+        cache_file = _DISK_CACHE_DIR / f"{paper_id}.pkl"
+        with open(cache_file, "wb") as f:
+            pickle.dump(entry, f, protocol=pickle.HIGHEST_PROTOCOL)
+    except Exception:
+        pass
+
+
+def _cache_get(paper_id: str) -> Optional[dict]:
+    entry = _PAPER_CACHE.get(paper_id)
+    if entry is not None:
+        _PAPER_CACHE.move_to_end(paper_id)
+        return entry
+
+    cache_file = _DISK_CACHE_DIR / f"{paper_id}.pkl"
+    if cache_file.exists():
+        try:
+            with open(cache_file, "rb") as f:
+                entry = pickle.load(f)
+            _PAPER_CACHE[paper_id] = entry
+            return entry
+        except Exception:
+            return None
+    return None
+
+
+def _resolve_start_line(start_line: Optional[int], paper_mode: str, total_lines: int) -> int:
+    if start_line is None:
+        start_line = 1 if paper_mode == "blank" else 2
+    return max(1, min(int(start_line), max(total_lines, 1)))
+
+
+def detect_only(
+    image_bytes: bytes,
+    paper_mode: str = "auto",
+    start_line: Optional[int] = None,
+) -> dict:
+    """Deteksi kertas + garis, cache hasilnya (RAM + temp disk), dan return metadata + paper_id."""
+    paper_id = _make_paper_id(image_bytes, paper_mode)
+    cached = _cache_get(paper_id)
+
+    if cached is None:
+        paper_result: PaperDetectionResult = detect_paper(image_bytes)
+        line_regions = detect_lines(paper_result.warped, mode=paper_mode)
+        preview_pil, preview_regions = _build_preview_bundle(paper_result.warped, line_regions)
+
+        cached = {
+            "warped": paper_result.warped,
+            "preview_pil": preview_pil,
+            "preview_regions": preview_regions,
+            "paper_confidence": paper_result.confidence,
+            "paper_method": paper_result.method,
+            "paper_preview_b64": paper_result.preview_b64,
+            "line_regions": line_regions,
+            "paper_mode": paper_mode,
+        }
+        _cache_put(paper_id, cached)
+
+    line_regions = cached["line_regions"]
+    eff_start = _resolve_start_line(start_line, paper_mode, len(line_regions))
+    line_preview = annotate_lines(cached["warped"], line_regions, start_line=eff_start)
+
+    return {
+        "paper_id": paper_id,
+        "paper_confidence": cached["paper_confidence"],
+        "paper_method": cached["paper_method"],
+        "paper_preview_b64": cached["paper_preview_b64"],
+        "line_preview_b64": line_preview,
+        "start_line": eff_start,
+        "lines": [
+            {
+                "index": r.index,
+                "line_number": r.index + 1,
+                "writable": (r.index + 1) >= eff_start,
+                "y_start": r.y_start,
+                "y_end": r.y_end,
+                "y_baseline": r.y_baseline,
+                "x_start": r.x_start,
+                "x_end": r.x_end,
+                "height": r.y_end - r.y_start,
+                "width": r.x_end - r.x_start,
+                "confidence": r.confidence,
+            }
+            for r in line_regions
+        ],
+        "total_lines": len(line_regions),
+    }
+
+
+def render_live(
+    paper_id: str,
+    text: str,
+    style_name: str = "casual",
+    ink_color_hex: str = "#141450",
+    seed: Optional[int] = None,
+    start_line: Optional[int] = None,
+    ink_weight: str = "normal",
+    chaos: float = 1.0,
+    paper_filter: str = "none",
+    filter_opacity: float = 1.0,
+    filter_contrast: float = 0.0,
+    filter_brightness: float = 0.0,
+    filter_shadows: float = 0.0,
+    filter_saturation: float = 0.0,
+) -> dict:
+    """Render live super cepat menggunakan kertas preview ter-cache (tanpa tulis disk)."""
+    cached = _cache_get(paper_id)
+    if cached is None:
+        raise KeyError(f"paper_id '{paper_id}' tidak ada di cache. Silakan upload/deteksi ulang.")
+
+    preview_pil = cached.get("preview_pil")
+    preview_regions = cached.get("preview_regions")
+    if preview_pil is None or preview_regions is None:
+        preview_pil, preview_regions = _build_preview_bundle(cached["warped"], cached["line_regions"])
+        cached["preview_pil"] = preview_pil
+        cached["preview_regions"] = preview_regions
+
+    if not preview_regions:
+        raise ValueError("Tidak ada garis tulis terdeteksi.")
+
+    eff_start = _resolve_start_line(
+        start_line, cached.get("paper_mode", "auto"), len(preview_regions)
+    )
+    style = load_style(style_name)
+    ink_color = _hex_to_rgb(ink_color_hex)
+    clamped_chaos = _safe_unit(chaos, 0.25, 1.0, 1.0)
+    eff_filter = paper_filter if paper_filter in VALID_FILTERS else "none"
+    eff_opacity = _safe_unit(filter_opacity, 0.0, 1.0, 1.0)
+    eff_contrast = _safe_unit(filter_contrast, -1.0, 1.0, 0.0)
+    eff_brightness = _safe_unit(filter_brightness, -1.0, 1.0, 0.0)
+    eff_shadows = _safe_unit(filter_shadows, -1.0, 1.0, 0.0)
+    eff_saturation = _safe_unit(filter_saturation, -1.0, 1.0, 0.0)
+
+    render_key = (text or "", style_name, ink_color_hex, seed, eff_start, ink_weight, clamped_chaos)
+    if cached.get("_last_live_key") == render_key and cached.get("_last_live_lines") is not None:
+        rendered_lines = cached["_last_live_lines"]
+    else:
+        if text and text.strip():
+            rendered_lines = render_text_to_lines(
+                text=text,
+                line_regions=preview_regions,
+                style=style,
+                ink_color=ink_color,
+                seed=seed,
+                start_line=eff_start,
+                ink_weight=ink_weight,
+                supersample=3,
+                chaos=clamped_chaos,
+            )
+        else:
+            rendered_lines = []
+        cached["_last_live_key"] = render_key
+        cached["_last_live_lines"] = rendered_lines
+
+    filtered_preview = apply_paper_filter(
+        preview_pil,
+        filter_name=eff_filter,
+        opacity=eff_opacity,
+        contrast=eff_contrast,
+        brightness=eff_brightness,
+        shadows=eff_shadows,
+        saturation=eff_saturation,
+    )
+    preview_b64 = compose_preview(filtered_preview, rendered_lines, max_size=1650)
+    return {
+        "preview_b64": preview_b64,
+        "lines_detected": len(preview_regions),
+        "lines_filled": len(rendered_lines),
+        "start_line": eff_start,
+        "paper_confidence": cached["paper_confidence"],
+        "paper_method": cached["paper_method"],
+        "style_used": style_name,
+        "ink_weight": ink_weight,
+        "seed_used": seed,
+        "chaos": clamped_chaos,
+        "paper_filter": eff_filter,
+        "filter_opacity": eff_opacity,
+    }
+
+
+def run(
+    image_bytes: Optional[bytes] = None,
+    text: str = "",
+    style_name: str = "casual",
+    ink_color_hex: str = "#141450",
+    seed: Optional[int] = None,
+    paper_mode: str = "auto",
+    output_filename: Optional[str] = None,
+    paper_id: Optional[str] = None,
+    start_line: Optional[int] = None,
+    ink_weight: str = "normal",
+    chaos: float = 1.0,
+    zip_formats: Optional[List[str]] = None,
+    paper_filter: str = "none",
+    filter_opacity: float = 1.0,
+    filter_contrast: float = 0.0,
+    filter_brightness: float = 0.0,
+    filter_shadows: float = 0.0,
+    filter_saturation: float = 0.0,
+) -> dict:
+    """Export hasil full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
+    cached = _cache_get(paper_id) if paper_id else None
+
+    if cached is None:
+        if image_bytes is None:
+            raise ValueError("Harus menyertakan file gambar atau paper_id yang valid.")
+        det = detect_only(image_bytes, paper_mode=paper_mode, start_line=start_line)
+        cached = _cache_get(det["paper_id"])
+
+    warped = cached["warped"]
+    line_regions = cached["line_regions"]
+    if not line_regions:
+        raise ValueError("Tidak ada garis tulis yang terdeteksi. Coba mode='blank'.")
+
+    eff_start = _resolve_start_line(
+        start_line, cached.get("paper_mode", paper_mode), len(line_regions)
+    )
+    style = load_style(style_name)
+    ink_color = _hex_to_rgb(ink_color_hex)
+    clamped_chaos = _safe_unit(chaos, 0.25, 1.0, 1.0)
+    eff_filter = paper_filter if paper_filter in VALID_FILTERS else "none"
+    eff_opacity = _safe_unit(filter_opacity, 0.0, 1.0, 1.0)
+    eff_contrast = _safe_unit(filter_contrast, -1.0, 1.0, 0.0)
+    eff_brightness = _safe_unit(filter_brightness, -1.0, 1.0, 0.0)
+    eff_shadows = _safe_unit(filter_shadows, -1.0, 1.0, 0.0)
+    eff_saturation = _safe_unit(filter_saturation, -1.0, 1.0, 0.0)
+
+    rendered_lines = (
+        render_text_to_lines(
+            text=text,
+            line_regions=line_regions,
+            style=style,
+            ink_color=ink_color,
+            seed=seed,
+            start_line=eff_start,
+            ink_weight=ink_weight,
+            supersample=4,
+            chaos=clamped_chaos,
+        )
+        if text and text.strip()
+        else []
+    )
+
+    filtered_warped = apply_paper_filter(
+        warped,
+        filter_name=eff_filter,
+        opacity=eff_opacity,
+        contrast=eff_contrast,
+        brightness=eff_brightness,
+        shadows=eff_shadows,
+        saturation=eff_saturation,
+    )
+    out_path = compose(
+        paper_img=filtered_warped,
+        rendered_lines=rendered_lines,
+        output_filename=output_filename,
+    )
+    preview_b64 = compose_preview(filtered_warped, rendered_lines, max_size=1650)
+
+    zip_path = None
+    if zip_formats and len(zip_formats) >= 2:
+        zip_path = build_zip_bundle(out_path, zip_formats)
+
+    return {
+        "output_path": str(out_path),
+        "output_png_path": str(out_path.with_suffix(".png")),
+        "output_pdf_path": str(out_path.with_suffix(".pdf")),
+        "output_zip_path": str(zip_path) if zip_path else None,
+        "preview_b64": preview_b64,
+        "lines_detected": len(line_regions),
+        "lines_filled": len(rendered_lines),
+        "start_line": eff_start,
+        "paper_confidence": cached["paper_confidence"],
+        "paper_method": cached["paper_method"],
+        "style_used": style_name,
+        "ink_weight": ink_weight,
+        "seed_used": seed,
+        "chaos": clamped_chaos,
+        "paper_filter": eff_filter,
+        "filter_opacity": eff_opacity,
+    }
+
+
+def _hex_to_rgb(hex_color: str) -> Tuple[int, int, int]:
+    hex_color = hex_color.lstrip("#")
+    if len(hex_color) == 3:
+        hex_color = "".join(c * 2 for c in hex_color)
+    r = int(hex_color[0:2], 16)
+    g = int(hex_color[2:4], 16)
+    b = int(hex_color[4:6], 16)
+    return (r, g, b)
