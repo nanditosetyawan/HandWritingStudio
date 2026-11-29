@@ -99,6 +99,13 @@ const els = {
   btnCloseNotPaper: document.getElementById("btn-close-not-paper"),
   btnOkNotPaper: document.getElementById("btn-ok-not-paper"),
   errorBox: document.getElementById("error-box"),
+  alertModal: document.getElementById("alert-modal"),
+  alertModalTitle: document.getElementById("alert-modal-title"),
+  alertModalDesc: document.getElementById("alert-modal-desc"),
+  btnCloseAlert: document.getElementById("btn-close-alert"),
+  btnOkAlert: document.getElementById("btn-ok-alert"),
+  sectionText: document.getElementById("section-text"),
+  sectionOptions: document.getElementById("section-options"),
   previewTabs: document.getElementById("preview-tabs"),
   btnReloadPreview: document.getElementById("btn-reload-preview"),
   previewImg: document.getElementById("preview-img"),
@@ -116,6 +123,7 @@ const els = {
 async function init() {
   updateChaosUI();
   updateFilterUI();
+  updateProgressiveReveal(); // state awal: tanpa file, section 2&3 hidden
   try {
     const res = await fetch("/api/health");
     if (res.ok) {
@@ -163,12 +171,43 @@ async function loadStyles() {
 
 function showError(msg) {
   if (!msg) {
-    els.errorBox.classList.add("hidden");
-    els.errorBox.textContent = "";
+    // pastikan modal juga tertutup jika ada
     return;
   }
-  els.errorBox.textContent = msg;
-  els.errorBox.classList.remove("hidden");
+  // Tampilkan sebagai modal, bukan inline
+  showErrorModal("Gagal Memproses", msg);
+}
+
+function showErrorModal(title, desc) {
+  if (els.alertModalTitle) els.alertModalTitle.textContent = title || "Terjadi Kesalahan";
+  if (els.alertModalDesc) els.alertModalDesc.textContent = desc || "";
+  if (els.alertModal) els.alertModal.classList.remove("hidden");
+}
+
+function closeAlertModal() {
+  if (els.alertModal) els.alertModal.classList.add("hidden");
+}
+
+// Progressive reveal: tampilkan section berdasarkan state
+function updateProgressiveReveal() {
+  const hasFile = Boolean(state.file);
+  const hasText = Boolean(els.textInput && els.textInput.value.trim());
+
+  // Section 2 (Teks) — muncul setelah file diupload
+  if (els.sectionText) {
+    els.sectionText.classList.toggle("hidden", !hasFile);
+  }
+
+  // Section 3+ (Options) — muncul setelah teks diisi
+  if (els.sectionOptions) {
+    els.sectionOptions.classList.toggle("hidden", !(hasFile && hasText));
+  }
+
+  // Filter tab — disable kalau belum ada file
+  if (els.tabBtnFilter) {
+    els.tabBtnFilter.disabled = !hasFile;
+    els.tabBtnFilter.classList.toggle("tab-disabled", !hasFile);
+  }
 }
 
 function setDetectLoading(on) {
@@ -182,9 +221,11 @@ function setLiveSyncing(on) {
 function updateButtons() {
   const hasFile = Boolean(state.file);
   const ready = Boolean(state.paperId);
+  const hasText = Boolean(els.textInput && els.textInput.value.trim());
   els.btnDetect.disabled = !hasFile;
   els.btnReloadPreview.disabled = !hasFile;
-  els.btnDownload.disabled = !ready;
+  // Download aktif hanya jika sudah deteksi kertas DAN ada teks
+  els.btnDownload.disabled = !(ready && hasText);
 }
 
 function updateChaosUI() {
@@ -320,9 +361,13 @@ function clearUploadedFile() {
   els.fileName.removeAttribute("title");
   els.dropzone.classList.remove("has-file");
   els.statsBar.classList.add("hidden");
-  showError(null);
   renderActivePreview();
   updateButtons();
+  updateProgressiveReveal();
+  // Jika filter tab aktif, kembalikan ke control panel
+  if (state.leftTab === "filter") {
+    switchLeftTab("controls");
+  }
 }
 
 function openNotPaperModal(reasonText) {
@@ -343,8 +388,8 @@ function setFile(file) {
   els.fileName.textContent = file.name;
   els.fileName.title = file.name;
   els.dropzone.classList.add("has-file");
-  showError(null);
   updateButtons();
+  updateProgressiveReveal();
 
   const reader = new FileReader();
   reader.onload = (e) => {
@@ -401,6 +446,7 @@ async function detectPaper(showSpinner = true) {
     els.statStyle.textContent = `Mode: ${state.mode}`;
 
     updateButtons();
+    updateProgressiveReveal();
 
     if (els.textInput.value.trim() || state.livePending || hasCustomFilterActive()) {
       state.activeTab = "result";
@@ -663,7 +709,10 @@ async function downloadAsImage() {
 // ── Events ───────────────────────────────────────────────────────────────────
 
 els.tabBtnControls.addEventListener("click", () => switchLeftTab("controls"));
-els.tabBtnFilter.addEventListener("click", () => switchLeftTab("filter"));
+els.tabBtnFilter.addEventListener("click", () => {
+  if (els.tabBtnFilter.disabled) return;
+  switchLeftTab("filter");
+});
 
 els.filterGrid.addEventListener("click", (e) => {
   const card = e.target.closest(".filter-card");
@@ -753,6 +802,7 @@ els.textInput.addEventListener("input", () => {
   const lines = els.textInput.value ? els.textInput.value.split("\n").length : 0;
   els.lineCount.textContent = `${lines} baris`;
   updateButtons();
+  updateProgressiveReveal();
   triggerLiveRender(45);
 });
 
@@ -996,9 +1046,21 @@ els.btnOkNotPaper.addEventListener("click", closeNotPaperModal);
 els.notPaperModal.addEventListener("click", (e) => {
   if (e.target === els.notPaperModal) closeNotPaperModal();
 });
+
+// Alert modal listeners
+if (els.btnCloseAlert) els.btnCloseAlert.addEventListener("click", closeAlertModal);
+if (els.btnOkAlert) els.btnOkAlert.addEventListener("click", closeAlertModal);
+if (els.alertModal) {
+  els.alertModal.addEventListener("click", (e) => {
+    if (e.target === els.alertModal) closeAlertModal();
+  });
+}
+
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    if (!els.notPaperModal.classList.contains("hidden")) {
+    if (els.alertModal && !els.alertModal.classList.contains("hidden")) {
+      closeAlertModal();
+    } else if (!els.notPaperModal.classList.contains("hidden")) {
       closeNotPaperModal();
     } else if (!els.guideModal.classList.contains("hidden")) {
       closeGuideModal();

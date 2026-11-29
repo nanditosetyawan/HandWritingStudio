@@ -1713,3 +1713,65 @@ textarea {
 .hidden {
   display: none !important;
 }
+
+/* -- Progressive Reveal Sections ----------------------------------- */
+.reveal-section {
+  overflow: hidden;
+  transition: opacity 0.22s ease, transform 0.22s ease;
+  opacity: 1;
+  transform: translateY(0);
+}
+.reveal-section.hidden {
+  display: none;
+}
+
+/* Download bar selalu ada di bawah, tidak perlu margin-top extra */
+.download-bar {
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+/* Download button disabled — abu2 tegas mirip btn-detect disabled */
+#btn-download:disabled {
+  background: var(--surface, #f0f0f0);
+  color: var(--text-muted, #9aa0a6);
+  border: 1px solid var(--border, #dadce0);
+  cursor: not-allowed;
+  opacity: 1;
+  box-shadow: none;
+}
+
+/* Filter tab disabled state */
+#tab-btn-filter:disabled,
+.folder-tab.tab-disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+#tab-btn-filter:disabled:hover,
+.folder-tab.tab-disabled:hover {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+/* Alert modal icon (warning/triangle style) */
+.alert-icon {
+  background: #fff8e1;
+  color: #f59e0b;
+  border: 1.5px solid #fcd34d;
+}
+
+/* live-label badge di dalam section-text header */
+.live-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #fff;
+  background: var(--accent, #1a73e8);
+  border-radius: 999px;
+  padding: 1px 7px;
+  vertical-align: middle;
+  margin-left: 6px;
+}
+.live-label.hidden { display: none; }

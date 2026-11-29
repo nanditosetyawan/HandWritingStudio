@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=12" />
+  <link rel="stylesheet" href="/static/style.css?v=13" />
 </head>
 <body>
   <header class="topbar">
@@ -112,18 +112,23 @@
               </div>
             </div>
 
-            <!-- 2. Text -->
-            <div class="field-group">
-              <div class="row-between">
-                <label class="field-label" for="text-input">2. Teks</label>
-                <span class="hint" id="line-count">0 baris</span>
+            <!-- 2. Text — tampil setelah gambar diupload -->
+            <div id="section-text" class="reveal-section hidden">
+              <div class="field-group">
+                <div class="row-between">
+                  <label class="field-label" for="text-input">2. Teks <span id="live-label" class="live-label hidden">LIVE REALTIME</span></label>
+                  <span class="hint" id="line-count">0 baris</span>
+                </div>
+                <textarea
+                  id="text-input"
+                  rows="6"
+                  placeholder="Ketik di sini — setiap huruf langsung muncul realtime di kertas..."
+                ></textarea>
               </div>
-              <textarea
-                id="text-input"
-                rows="6"
-                placeholder="Ketik di sini — setiap huruf langsung muncul realtime di kertas..."
-              ></textarea>
             </div>
+
+            <!-- 3+ Options — tampil setelah teks diisi -->
+            <div id="section-options" class="reveal-section hidden">
 
             <!-- 3. Style -->
             <div class="field-group">
@@ -203,13 +208,16 @@
               </div>
             </div>
 
-            <!-- Download Action -->
+            </div><!-- /section-options -->
+
+            <!-- Download — selalu visible, disable sampai gambar+teks ada -->
             <div class="download-bar">
-              <button type="button" id="btn-download" class="btn-primary" disabled>
+              <button type="button" id="btn-download" class="btn-primary btn-download-always" disabled>
                 Download Hasil
               </button>
             </div>
 
+            <!-- error-box hidden — error tampil via modal -->
             <div id="error-box" class="error-box hidden"></div>
           </div>
 
@@ -611,8 +619,7 @@
   </div>
 
   <!-- Modal Peringatan Gambar Bukan Kertas -->
-  <div id="not-paper-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="not-paper-title">
-    <div class="modal-card modal-card-alert">
+  <div id="not-paper-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="not-paper-title">    <div class="modal-card modal-card-alert">
       <div class="modal-header">
         <div>
           <span class="modal-kicker">PERINGATAN GAMBAR</span>
@@ -649,6 +656,41 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=12"></script>
+  <script src="/static/app.js?v=13"></script>
+
+  <!-- Modal Error / Peringatan Umum -->
+  <div id="alert-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="alert-modal-title">
+    <div class="modal-card modal-card-alert">
+      <div class="modal-header">
+        <div>
+          <span class="modal-kicker">PERINGATAN</span>
+          <h2 id="alert-modal-title">Terjadi Kesalahan</h2>
+        </div>
+        <button type="button" id="btn-close-alert" class="modal-close" aria-label="Tutup peringatan">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+      <div class="not-paper-modal-body">
+        <div class="not-paper-icon alert-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/>
+            <line x1="12" y1="9" x2="12" y2="13"/>
+            <line x1="12" y1="17" x2="12.01" y2="17"/>
+          </svg>
+        </div>
+        <div class="not-paper-copy">
+          <p id="alert-modal-desc" class="not-paper-desc"></p>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <span></span>
+        <button type="button" id="btn-ok-alert" class="btn-primary modal-cta">Oke, Mengerti</button>
+      </div>
+    </div>
+  </div>
+
 </body>
 </html>
