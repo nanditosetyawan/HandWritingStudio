@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=13" />
+  <link rel="stylesheet" href="/static/style.css?v=18" />
 </head>
 <body>
   <header class="topbar">
@@ -35,7 +35,7 @@
               <path d="M8 7.1V12.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
             </svg>
           </button>
-          <span id="api-status" class="status-pill">Memeriksa API...</span>
+          <button type="button" id="btn-about" class="about-pill-btn">About Me</button>
         </div>
         <a href="/docs" target="_blank" class="nav-link">API Docs</a>
       </nav>
@@ -107,9 +107,33 @@
                 </button>
               </div>
               <div class="row-between mt-8">
-                <label class="hint" for="start-line-input">Mulai tulis dari baris ke-</label>
-                <input type="number" id="start-line-input" class="input-compact" min="1" value="2" />
+                <label class="hint" for="start-line-input">
+                  Mulai tulis dari baris ke-
+                  <span id="start-line-range" class="range-hint hidden"></span>
+                </label>
+                <div class="line-stepper" id="start-line-stepper">
+                  <button type="button" id="btn-line-dec" class="stepper-btn" aria-label="Kurangi baris mulai">
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <path d="M3.5 8h9" stroke-linecap="round" />
+                    </svg>
+                  </button>
+                  <input
+                    type="number"
+                    id="start-line-input"
+                    class="input-compact stepper-input"
+                    min="1"
+                    step="1"
+                    value="2"
+                    inputmode="numeric"
+                  />
+                  <button type="button" id="btn-line-inc" class="stepper-btn" aria-label="Tambah baris mulai">
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <path d="M8 3.5v9M3.5 8h9" stroke-linecap="round" />
+                    </svg>
+                  </button>
+                </div>
               </div>
+              <p id="start-line-feedback" class="line-limit-feedback hidden" aria-live="polite"></p>
             </div>
 
             <!-- 2. Text — tampil setelah gambar diupload -->
@@ -656,7 +680,119 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=13"></script>
+  <!-- Modal About Me (macOS Studio Window) -->
+  <div id="about-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="about-name-heading">
+    <div class="modal-card about-modal-card" id="about-modal-card">
+      <div class="macos-titlebar">
+        <div class="macos-traffic" role="group" aria-label="Kontrol jendela">
+          <button type="button" id="mac-btn-close" class="mac-dot mac-red" title="Tutup jendela" aria-label="Tutup jendela">
+            <svg width="7" height="7" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M2 2l6 6M8 2L2 8" stroke-linecap="round" />
+            </svg>
+          </button>
+          <button type="button" id="mac-btn-min" class="mac-dot mac-yellow" title="Tampilan ringkas" aria-label="Tampilan ringkas">
+            <svg width="7" height="7" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M2 5h6" stroke-linecap="round" />
+            </svg>
+          </button>
+          <button type="button" id="mac-btn-max" class="mac-dot mac-green" title="Perluas lebar jendela" aria-label="Perluas lebar jendela">
+            <svg width="7" height="7" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M2 5h6M5 2v6" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+        <span class="macos-window-title">About Me — HandWriting Studio</span>
+        <span class="macos-titlebar-spacer" aria-hidden="true"></span>
+      </div>
+
+      <div class="about-window-body" id="about-window-body">
+        <div class="about-layout">
+          <!-- Left: Vertical Editorial Portrait -->
+          <aside class="about-portrait-col">
+            <div class="portrait-frame">
+              <img
+                id="about-photo"
+                class="portrait-img"
+                src="/static/assets/foto.webp"
+                alt="Foto profil Sultannang Nandito Setiyawan"
+              />
+            </div>
+          </aside>
+
+          <!-- Right: Narrative, Craft Focus & Links -->
+          <div class="about-info-col">
+            <div class="about-hero">
+              <h2 id="about-name-heading">Sultannang Nandito Setiyawan</h2>
+              <p class="about-subtitle">Mahasiswa Sistem Informasi, Kreator HandWriting Studio</p>
+            </div>
+
+            <p class="about-bio">
+              Saya mahasiswa Sistem Informasi yang senang merancang perangkat lunak praktis dan desain antarmuka yang nyaman dipakai. Bagi saya kemudahan hendaknya senantiasa diupayakan, sebab setiap kerumitan menyimpan jalan menuju kesederhanaan. <strong>HandWriting Studio</strong>
+              lahir untuk mengubah foto kertas biasa menjadi tulisan tangan realistis secara lokal dan instan tanpa perlu usaha ekstra menulis secara manual.
+            </p>
+
+            <dl class="about-specs">
+              <div class="about-spec-row">
+                <dt>Program Studi</dt>
+                <dd>Sistem Informasi</dd>
+              </div>
+              <div class="about-spec-row">
+                <dt>Fokus Karya</dt>
+                <dd>Web App &amp; UI Systems</dd>
+              </div>
+            </dl>
+
+            <div class="about-actions">
+              <a
+                href="https://github.com/nanditosetyawan"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="social-card social-github"
+              >
+                <span class="social-icon" aria-hidden="true">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+                  </svg>
+                </span>
+                <span class="social-meta">
+                  <span class="social-name">GitHub</span>
+                  <span class="social-handle">@nanditosetyawan</span>
+                </span>
+                <svg class="social-ext" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                  <path d="M5 11L11 5M6 5h5v5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </a>
+
+              <a
+                href="https://www.linkedin.com/in/sultannang-nandito-setiyawan/"
+                target="_blank"
+                rel="noopener noreferrer"
+                id="about-linkedin-btn"
+                class="social-card social-linkedin"
+              >
+                <span class="social-icon" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.88 8.56a1.68 1.68 0 0 0 1.68-1.68c0-.93-.75-1.69-1.68-1.69a1.69 1.69 0 0 0-1.69 1.69c0 .93.76 1.68 1.69 1.68m1.39 9.94v-8.37H5.5v8.37h2.77Z" />
+                  </svg>
+                </span>
+                <span class="social-meta">
+                  <span class="social-name">LinkedIn</span>
+                  <span class="social-handle" id="linkedin-handle-text">sultannang-nandito-setiyawan</span>
+                </span>
+                <svg class="social-ext" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                  <path d="M5 11L11 5M6 5h5v5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer about-footer">
+        <span class="modal-foot-note">Tekan <kbd class="inline-kbd">Esc</kbd> atau klik tombol merah kiri atas untuk menutup</span>
+      </div>
+    </div>
+  </div>
 
   <!-- Modal Error / Peringatan Umum -->
   <div id="alert-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="alert-modal-title">
@@ -692,5 +828,6 @@
     </div>
   </div>
 
+  <script src="/static/app.js?v=17"></script>
 </body>
 </html>

@@ -1,6 +1,7 @@
 const state = {
   file: null,
   paperId: null,
+  totalLines: null,
   mode: "auto",
   styleName: "casual",
   inkWeight: "normal",
@@ -30,7 +31,7 @@ const state = {
 };
 
 const els = {
-  apiStatus: document.getElementById("api-status"),
+  btnAbout: document.getElementById("btn-about"),
   btnHelp: document.getElementById("btn-help"),
   tabBtnControls: document.getElementById("tab-btn-controls"),
   tabBtnFilter: document.getElementById("tab-btn-filter"),
@@ -70,7 +71,12 @@ const els = {
   fileInput: document.getElementById("file-input"),
   fileName: document.getElementById("file-name"),
   modeGroup: document.getElementById("mode-group"),
+  startLineStepper: document.getElementById("start-line-stepper"),
   startLineInput: document.getElementById("start-line-input"),
+  startLineRange: document.getElementById("start-line-range"),
+  startLineFeedback: document.getElementById("start-line-feedback"),
+  btnLineDec: document.getElementById("btn-line-dec"),
+  btnLineInc: document.getElementById("btn-line-inc"),
   btnDetect: document.getElementById("btn-detect"),
   textInput: document.getElementById("text-input"),
   lineCount: document.getElementById("line-count"),
@@ -106,6 +112,11 @@ const els = {
   btnOkAlert: document.getElementById("btn-ok-alert"),
   sectionText: document.getElementById("section-text"),
   sectionOptions: document.getElementById("section-options"),
+  aboutModal: document.getElementById("about-modal"),
+  aboutModalCard: document.getElementById("about-modal-card"),
+  macBtnClose: document.getElementById("mac-btn-close"),
+  macBtnMin: document.getElementById("mac-btn-min"),
+  macBtnMax: document.getElementById("mac-btn-max"),
   previewTabs: document.getElementById("preview-tabs"),
   btnReloadPreview: document.getElementById("btn-reload-preview"),
   previewImg: document.getElementById("preview-img"),
@@ -124,14 +135,16 @@ async function init() {
   updateChaosUI();
   updateFilterUI();
   updateProgressiveReveal(); // state awal: tanpa file, section 2&3 hidden
+  syncStartLineControls();
   try {
     const res = await fetch("/api/health");
-    if (res.ok) {
-      els.apiStatus.textContent = "API Siap";
-      els.apiStatus.classList.add("ok");
+    if (res.ok && els.btnAbout) {
+      els.btnAbout.dataset.apiReady = "true";
     }
   } catch {
-    els.apiStatus.textContent = "API Offline";
+    if (els.btnAbout) {
+      els.btnAbout.dataset.apiReady = "false";
+    }
   }
 
   await loadStyles();
@@ -355,6 +368,7 @@ function syncTabUI() {
 function clearUploadedFile() {
   state.file = null;
   state.paperId = null;
+  state.totalLines = null;
   state.previews = { result: null, lines: null, paper: null };
   els.fileInput.value = "";
   els.fileName.textContent = "Pilih atau seret foto kertas (JPG / PNG)";
@@ -362,6 +376,7 @@ function clearUploadedFile() {
   els.dropzone.classList.remove("has-file");
   els.statsBar.classList.add("hidden");
   renderActivePreview();
+  syncStartLineControls();
   updateButtons();
   updateProgressiveReveal();
   // Jika filter tab aktif, kembalikan ke control panel
@@ -385,9 +400,11 @@ function setFile(file) {
   if (!file) return;
   state.file = file;
   state.paperId = null;
+  state.totalLines = null;
   els.fileName.textContent = file.name;
   els.fileName.title = file.name;
   els.dropzone.classList.add("has-file");
+  syncStartLineControls();
   updateButtons();
   updateProgressiveReveal();
 
@@ -408,9 +425,59 @@ function setFile(file) {
 
 // ── API Calls ────────────────────────────────────────────────────────────────
 
+function getMaxStartLine() {
+  return Number.isFinite(state.totalLines) && state.totalLines >= 1 ? state.totalLines : 200;
+}
+
+let startLineFeedbackTimer = null;
+
+function flashStartLineLimit(msg) {
+  if (els.startLineStepper) {
+    els.startLineStepper.classList.add("limit-hit");
+    setTimeout(() => els.startLineStepper && els.startLineStepper.classList.remove("limit-hit"), 340);
+  }
+  if (els.startLineFeedback) {
+    els.startLineFeedback.textContent = msg;
+    els.startLineFeedback.classList.remove("hidden");
+    clearTimeout(startLineFeedbackTimer);
+    startLineFeedbackTimer = setTimeout(() => {
+      if (els.startLineFeedback) els.startLineFeedback.classList.add("hidden");
+    }, 2200);
+  }
+}
+
+function clampStartLine(rawVal) {
+  const maxL = getMaxStartLine();
+  const parsed = parseInt(String(rawVal ?? "").trim(), 10);
+  if (!Number.isFinite(parsed)) {
+    const defVal = state.mode === "blank" ? 1 : 2;
+    return Math.max(1, Math.min(defVal, maxL));
+  }
+  return Math.max(1, Math.min(parsed, maxL));
+}
+
 function getStartLine() {
-  const val = parseInt(els.startLineInput.value, 10);
-  return Number.isFinite(val) && val >= 1 ? val : 2;
+  return clampStartLine(els.startLineInput.value);
+}
+
+function syncStartLineControls() {
+  const hasLimit = Number.isFinite(state.totalLines) && state.totalLines >= 1;
+  const maxL = getMaxStartLine();
+  const cur = clampStartLine(els.startLineInput.value);
+
+  els.startLineInput.min = "1";
+  els.startLineInput.max = String(maxL);
+
+  if (hasLimit && els.startLineRange) {
+    els.startLineRange.textContent = `(1–${state.totalLines})`;
+    els.startLineRange.classList.remove("hidden");
+  } else if (els.startLineRange) {
+    els.startLineRange.textContent = "";
+    els.startLineRange.classList.add("hidden");
+  }
+
+  if (els.btnLineDec) els.btnLineDec.disabled = cur <= 1;
+  if (els.btnLineInc) els.btnLineInc.disabled = cur >= maxL;
 }
 
 async function detectPaper(showSpinner = true) {
@@ -437,6 +504,12 @@ async function detectPaper(showSpinner = true) {
     }
 
     state.paperId = data.paper_id;
+    state.totalLines = Number(data.total_lines) || null;
+    if (state.totalLines && data.start_line) {
+      els.startLineInput.value = String(data.start_line);
+    }
+    syncStartLineControls();
+
     state.previews.lines = `data:image/png;base64,${data.line_preview_b64}`;
     state.previews.paper = `data:image/png;base64,${data.paper_preview_b64}`;
 
@@ -777,17 +850,95 @@ els.modeGroup.addEventListener("click", (e) => {
   state.mode = btn.dataset.mode;
   els.modeGroup.querySelectorAll(".pill").forEach((p) => p.classList.remove("active"));
   btn.classList.add("active");
-  els.startLineInput.value = state.mode === "blank" ? "1" : "2";
+  els.startLineInput.value = String(clampStartLine(state.mode === "blank" ? 1 : 2));
+  syncStartLineControls();
   if (state.file) detectPaper(true);
 });
 
-els.startLineInput.addEventListener("input", () => {
-  if (!state.file) return;
-  if (els.textInput.value.trim()) {
-    triggerLiveRender(40);
+function applyValidatedStartLine(nextVal, triggerDetect = true) {
+  const maxL = getMaxStartLine();
+  const parsed = parseInt(String(nextVal), 10);
+  if (Number.isFinite(parsed) && state.totalLines && parsed > state.totalLines) {
+    flashStartLineLimit(`Maksimal ${state.totalLines} baris terdeteksi pada kertas ini.`);
+  } else if (Number.isFinite(parsed) && parsed < 1) {
+    flashStartLineLimit("Baris mulai minimal baris ke-1.");
   }
-  detectPaper(false);
+
+  const clamped = Math.max(1, Math.min(Number.isFinite(parsed) ? parsed : 1, maxL));
+  els.startLineInput.value = String(clamped);
+  syncStartLineControls();
+
+  if (triggerDetect && state.file) {
+    if (els.textInput.value.trim()) {
+      triggerLiveRender(40);
+    }
+    detectPaper(false);
+  }
+}
+
+els.startLineInput.addEventListener("keydown", (e) => {
+  if (["e", "E", "+", "-", ".", ","].includes(e.key)) {
+    e.preventDefault();
+  }
 });
+
+els.startLineInput.addEventListener("input", () => {
+  const raw = els.startLineInput.value.trim();
+  if (raw === "") {
+    syncStartLineControls();
+    return;
+  }
+  const maxL = getMaxStartLine();
+  const num = parseInt(raw, 10);
+  if (!Number.isFinite(num) || num < 1) {
+    applyValidatedStartLine(1, true);
+    return;
+  }
+  if (num > maxL) {
+    applyValidatedStartLine(maxL, true);
+    return;
+  }
+  syncStartLineControls();
+  if (state.file) {
+    if (els.textInput.value.trim()) {
+      triggerLiveRender(40);
+    }
+    detectPaper(false);
+  }
+});
+
+els.startLineInput.addEventListener("blur", () => {
+  const raw = els.startLineInput.value.trim();
+  const fallback = state.mode === "blank" ? 1 : 2;
+  applyValidatedStartLine(raw === "" ? fallback : raw, true);
+});
+
+if (els.btnLineDec) {
+  els.btnLineDec.addEventListener("click", () => {
+    const cur = getStartLine();
+    if (cur <= 1) {
+      flashStartLineLimit("Baris mulai minimal baris ke-1.");
+      return;
+    }
+    applyValidatedStartLine(cur - 1, true);
+  });
+}
+
+if (els.btnLineInc) {
+  els.btnLineInc.addEventListener("click", () => {
+    const cur = getStartLine();
+    const maxL = getMaxStartLine();
+    if (cur >= maxL) {
+      flashStartLineLimit(
+        state.totalLines
+          ? `Maksimal ${state.totalLines} baris terdeteksi pada kertas ini.`
+          : `Batas sementara ${maxL} baris.`
+      );
+      return;
+    }
+    applyValidatedStartLine(cur + 1, true);
+  });
+}
 
 els.weightGroup.addEventListener("click", (e) => {
   const btn = e.target.closest(".pill");
@@ -1056,12 +1207,47 @@ if (els.alertModal) {
   });
 }
 
+// ── Modal About Me (macOS Controls + Interaksi Profil) ───────────────────────
+
+function openAboutModal() {
+  if (!els.aboutModal) return;
+  els.aboutModal.classList.remove("hidden");
+}
+
+function closeAboutModal() {
+  if (!els.aboutModal) return;
+  els.aboutModal.classList.add("hidden");
+  if (els.aboutModalCard) {
+    els.aboutModalCard.classList.remove("is-compact", "is-expanded");
+  }
+}
+
+if (els.btnAbout) els.btnAbout.addEventListener("click", openAboutModal);
+if (els.macBtnClose) els.macBtnClose.addEventListener("click", closeAboutModal);
+if (els.aboutModal) {
+  els.aboutModal.addEventListener("click", (e) => {
+    if (e.target === els.aboutModal) closeAboutModal();
+  });
+}
+if (els.macBtnMin && els.aboutModalCard) {
+  els.macBtnMin.addEventListener("click", () => {
+    els.aboutModalCard.classList.toggle("is-compact");
+  });
+}
+if (els.macBtnMax && els.aboutModalCard) {
+  els.macBtnMax.addEventListener("click", () => {
+    els.aboutModalCard.classList.toggle("is-expanded");
+  });
+}
+
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (els.alertModal && !els.alertModal.classList.contains("hidden")) {
       closeAlertModal();
     } else if (!els.notPaperModal.classList.contains("hidden")) {
       closeNotPaperModal();
+    } else if (els.aboutModal && !els.aboutModal.classList.contains("hidden")) {
+      closeAboutModal();
     } else if (!els.guideModal.classList.contains("hidden")) {
       closeGuideModal();
     } else if (!els.downloadModal.classList.contains("hidden")) {

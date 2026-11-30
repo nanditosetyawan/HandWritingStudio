@@ -13,6 +13,7 @@ Endpoints:
   GET  /api/output/{filename} → download file output
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -47,6 +48,7 @@ app.add_middleware(
         "http://localhost:3000",
         "http://127.0.0.1:8000",
     ],
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -69,19 +71,21 @@ if FONTS_DIR.exists():
 
 
 @app.get("/")
-async def serve_frontend():
+async def serve_frontend(request: Request):
     index_file = FRONTEND_DIR / "index.html"
     if index_file.exists():
         return FileResponse(str(index_file))
-    return {"status": "ok", "docs": "http://localhost:8000/docs"}
+    base = str(request.base_url).rstrip("/")
+    return {"status": "ok", "docs": f"{base}/docs"}
 
 
 @app.get("/api/health")
-async def health_check():
+async def health_check(request: Request):
+    base = os.getenv("HW_DISPLAY_URL") or str(request.base_url).rstrip("/")
     return {
         "status": "ok",
         "message": "Handwriting System API berjalan.",
-        "docs": "http://localhost:8000/docs",
+        "docs": f"{base}/docs",
     }
 
 
