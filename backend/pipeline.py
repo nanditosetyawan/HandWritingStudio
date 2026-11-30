@@ -35,12 +35,15 @@ _MAX_CACHE = 8
 _MAX_DISK_CACHE = 40
 MAX_BATCH_PAGES = 25
 MAX_TEXT_CHARS = 15_000
+_MIN_HD_PAPER_DIM = 2400
+_MIN_HD_LINE_H = 50
+_MAX_HD_PAPER_DIM = 3200
 _VALID_PAPER_ID_RE = re.compile(r"^[0-9a-f]{16}$")
 _VALID_HEX_COLOR_RE = re.compile(r"^#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
 _CACHE_LOCK = threading.RLock()
 _PAPER_CACHE: OrderedDict[str, dict] = OrderedDict()
-_DISK_CACHE_DIR = Path(tempfile.gettempdir()) / "hw_paper_cache_v6"
+_DISK_CACHE_DIR = Path(tempfile.gettempdir()) / "hw_paper_cache_v7"
 _DISK_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -59,8 +62,56 @@ def _make_paper_id(image_bytes: bytes, paper_mode: str) -> str:
     return h.hexdigest()[:16]
 
 
-def _build_preview_bundle(warped_bgr, line_regions: List[LineRegion], max_size: int = 1650):
-    """Pre-scale gambar kertas ke resolusi HD (hingga 1650px) untuk live preview tajam."""
+def _scale_line_regions(line_regions: List[LineRegion], sx: float, sy: Optional[float] = None) -> List[LineRegion]:
+    sy_val = sx if sy is None else sy
+    scaled: List[LineRegion] = []
+    for r in line_regions:
+        y0 = int(round(r.y_start * sy_val))
+        y1 = max(int(round(r.y_end * sy_val)), y0 + 6)
+        x0 = int(round(r.x_start * sx))
+        x1 = max(int(round(r.x_end * sx)), x0 + 20)
+        scaled.append(
+            LineRegion(
+                y_start=y0,
+                y_end=y1,
+                x_start=x0,
+                x_end=x1,
+                confidence=r.confidence,
+                index=r.index,
+                y_baseline=int(round(r.y_baseline * sy_val)),
+                curve_points=[(int(round(px * sx)), round(py * sy_val, 2)) for px, py in r.curve_points],
+            )
+        )
+    return scaled
+
+
+def _ensure_hd_paper(warped_bgr, line_regions: List[LineRegion]):
+    """Pastikan kanvas kertas cukup HD agar stroke tinta tulisan tidak tampak berpixel."""
+    h, w = warped_bgr.shape[:2]
+    long_edge = max(h, w)
+    if long_edge <= 0 or long_edge >= _MAX_HD_PAPER_DIM:
+        return warped_bgr, line_regions
+
+    s_dim = _MIN_HD_PAPER_DIM / float(long_edge)
+    s_line = 1.0
+    if line_regions:
+        heights = sorted(max(1, r.y_end - r.y_start) for r in line_regions)
+        med_h = heights[len(heights) // 2]
+        s_line = _MIN_HD_LINE_H / float(med_h)
+
+    hd_scale = min(max(1.0, s_dim, s_line), _MAX_HD_PAPER_DIM / float(long_edge))
+    if hd_scale <= 1.02:
+        return warped_bgr, line_regions
+
+    new_w = max(1, int(round(w * hd_scale)))
+    new_h = max(1, int(round(h * hd_scale)))
+    hd_bgr = cv2.resize(warped_bgr, (new_w, new_h), interpolation=cv2.INTER_LANCZOS4)
+    hd_regions = _scale_line_regions(line_regions, new_w / float(w), new_h / float(h))
+    return hd_bgr, hd_regions
+
+
+def _build_preview_bundle(warped_bgr, line_regions: List[LineRegion], max_size: int = 2000):
+    """Pre-scale gambar kertas ke resolusi HD (hingga 2000px) untuk live preview tajam."""
     paper_pil = _cv2_to_pil(warped_bgr)
     w, h = paper_pil.size
     scale = min(max_size / w, max_size / h, 1.0)
@@ -69,21 +120,7 @@ def _build_preview_bundle(warped_bgr, line_regions: List[LineRegion], max_size: 
     else:
         preview_pil = paper_pil
 
-    scaled_regions: List[LineRegion] = []
-    for r in line_regions:
-        scaled_regions.append(
-            LineRegion(
-                y_start=int(round(r.y_start * scale)),
-                y_end=max(int(round(r.y_end * scale)), int(round(r.y_start * scale)) + 6),
-                x_start=int(round(r.x_start * scale)),
-                x_end=max(int(round(r.x_end * scale)), int(round(r.x_start * scale)) + 20),
-                confidence=r.confidence,
-                index=r.index,
-                y_baseline=int(round(r.y_baseline * scale)),
-                curve_points=[(int(round(px * scale)), round(py * scale, 2)) for px, py in r.curve_points],
-            )
-        )
-    return preview_pil, scaled_regions
+    return preview_pil, _scale_line_regions(line_regions, scale)
 
 
 def _serialize_regions(regions: List[LineRegion]) -> list:
@@ -217,10 +254,11 @@ def detect_only(
     if cached is None:
         paper_result: PaperDetectionResult = detect_paper(image_bytes)
         line_regions = detect_lines(paper_result.warped, mode=paper_mode)
-        preview_pil, preview_regions = _build_preview_bundle(paper_result.warped, line_regions)
+        hd_warped, line_regions = _ensure_hd_paper(paper_result.warped, line_regions)
+        preview_pil, preview_regions = _build_preview_bundle(hd_warped, line_regions)
 
         cached = {
-            "warped": paper_result.warped,
+            "warped": hd_warped,
             "preview_pil": preview_pil,
             "preview_regions": preview_regions,
             "paper_confidence": paper_result.confidence,
@@ -342,7 +380,7 @@ def render_live(
         shadows=eff_shadows,
         saturation=eff_saturation,
     )
-    preview_b64 = compose_preview(filtered_preview, rendered_lines, max_size=1650)
+    preview_b64 = compose_preview(filtered_preview, rendered_lines, max_size=2000)
     return {
         "preview_b64": preview_b64,
         "lines_detected": len(preview_regions),
@@ -497,7 +535,7 @@ def run(
         output_filename=output_filename,
         watermark=bool(watermark),
     )
-    preview_b64 = compose_preview(filtered_warped, rendered_lines, max_size=1650)
+    preview_b64 = compose_preview(filtered_warped, rendered_lines, max_size=2000)
 
     zip_path = None
     if zip_formats and len(zip_formats) >= 2:

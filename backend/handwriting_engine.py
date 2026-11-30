@@ -89,8 +89,9 @@ def _render_char_hi_alpha(
     )
 
     alpha = np.array(img, dtype=np.uint8)
-    if morph_delta != 0 and hi_size >= 40:
-        k = np.ones((2, 2), np.uint8)
+    if morph_delta != 0 and hi_size >= 96:
+        # Gunakan kernel elips halus hanya pada hi_size sangat besar agar kurva bebas tangga piksel
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
         if morph_delta < 0:
             alpha = cv2.erode(alpha, k, iterations=1)
         else:

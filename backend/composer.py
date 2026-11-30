@@ -80,11 +80,6 @@ def _build_composited_image(
         dst_y = max(0, paste_y)
         overlay.alpha_composite(patch, dest=(dst_x, dst_y))
 
-    # Boost alpha halus tanpa GaussianBlur agar tepi tinta di gambar HD tetap tajam
-    r, g, b, a = overlay.split()
-    a = a.point(lambda p: min(255, int(p * 1.12)))
-    overlay = Image.merge("RGBA", (r, g, b, a))
-
     result = Image.alpha_composite(paper_pil.convert("RGBA"), overlay)
     return result.convert("RGB")
 
@@ -94,7 +89,7 @@ def compose(
     rendered_lines: List[Tuple],
     paper_detection_result=None,
     output_filename: Optional[str] = None,
-    jpeg_quality: int = 96,
+    jpeg_quality: int = 97,
     watermark: bool = False,
 ) -> Path:
     """Composite dan simpan hasil HD ke folder output/ (JPG + PNG + PDF)."""
@@ -143,7 +138,7 @@ def compose_batch(
     rgb_pages: Sequence[Image.Image],
     formats: Sequence[str],
     output_stem: Optional[str] = None,
-    jpeg_quality: int = 96,
+    jpeg_quality: int = 97,
     watermark: bool = False,
 ) -> dict:
     """
@@ -285,7 +280,7 @@ def compose_batch(
 def compose_preview(
     paper_img,
     rendered_lines: List[Tuple],
-    max_size: int = 1650,
+    max_size: int = 2000,
 ) -> str:
     """Buat preview HD cepat (base64 JPEG 4:4:4 tanpa chroma blur) tanpa menulis ke disk."""
     result_rgb = _build_composited_image(paper_img, rendered_lines)
@@ -298,5 +293,5 @@ def compose_preview(
         )
 
     buf = io.BytesIO()
-    result_rgb.save(buf, "JPEG", quality=94, subsampling=0, optimize=True)
+    result_rgb.save(buf, "JPEG", quality=95, subsampling=0, optimize=True)
     return base64.b64encode(buf.getvalue()).decode()

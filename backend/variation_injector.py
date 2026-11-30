@@ -32,8 +32,12 @@ from PIL import Image
 from dataclasses import dataclass
 from typing import Deque, Dict, Sequence, Tuple, Optional, Union
 
-# Precomputed deterministic grain tile (hindari spawn default_rng() di setiap huruf)
-_GRAIN_TILE = np.random.default_rng(0x517CC1B7).random((512, 512), dtype=np.float32)
+# Smooth low-frequency fiber tile agar variasi tinta organik tanpa bintik noise 1px
+_RAW_GRAIN = np.random.default_rng(0x517CC1B7).random((512, 512), dtype=np.float32)
+_GRAIN_TILE = cv2.GaussianBlur(_RAW_GRAIN, (5, 5), 1.15)
+_g_min, _g_max = float(_GRAIN_TILE.min()), float(_GRAIN_TILE.max())
+if _g_max > _g_min:
+    _GRAIN_TILE = (_GRAIN_TILE - _g_min) / (_g_max - _g_min)
 
 _TINY_PUNCT = frozenset(".,;:'\"`~!-_·•")
 _TAILED_OR_TALL = frozenset("bdhklfitgjqpqyfBDHKLFITGJQPQYF0123456789()")
@@ -741,15 +745,12 @@ def apply_variation_to_image(
     out_hi_h, out_hi_w = alpha_hi.shape
     if hs > 1:
         target_w = max(2, int(round(out_hi_w / hs)))
-        target_h = max(2, int(round(out_hi_h / hs / 2.0)) * 2)
+        target_h = max(2, int(round(out_hi_h / hs)))
         alpha = cv2.resize(alpha_hi, (target_w, target_h), interpolation=cv2.INTER_AREA).astype(np.float32)
     else:
-        target_h = max(2, (out_hi_h // 2) * 2)
-        target_w = out_hi_w
-        if target_h != out_hi_h:
-            alpha = cv2.resize(alpha_hi, (target_w, target_h), interpolation=cv2.INTER_AREA).astype(np.float32)
-        else:
-            alpha = alpha_hi.astype(np.float32)
+        target_h = max(2, out_hi_h)
+        target_w = max(2, out_hi_w)
+        alpha = alpha_hi.astype(np.float32)
 
     if abs(var.alpha_gamma - 1.0) > 0.01:
         a_norm = np.clip(alpha * np.float32(1.0 / 255.0), 0.0, 1.0)
@@ -768,7 +769,7 @@ def apply_variation_to_image(
             1.15,
         )
 
-        grain_amp = np.float32(min(0.12, var.roughness * 0.18))
+        grain_amp = np.float32(min(0.06, var.roughness * 0.10))
         ox_g = int(var.warp_seed % max(1, 512 - w_out))
         oy_g = int((var.warp_seed >> 9) % max(1, 512 - h_out))
         if w_out <= 512 and h_out <= 512:
