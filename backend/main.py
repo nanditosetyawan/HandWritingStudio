@@ -13,6 +13,7 @@ Endpoints:
   GET  /api/output/{filename} → download file output
 """
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -301,6 +302,82 @@ async def render_handwriting(
         raise HTTPException(422, str(e))
     except Exception:
         raise HTTPException(500, "Terjadi kesalahan saat mengekspor hasil.")
+
+
+@app.post("/api/render-batch")
+async def render_batch_endpoint(request: Request):
+    """Export banyak halaman kertas berurutan (1 kotak = 1 halaman PDF, atau ZIP)."""
+    form = await request.form()
+    raw_pages = form.get("pages_json")
+    raw_formats = form.get("formats") or "pdf"
+
+    if not raw_pages:
+        raise HTTPException(400, "Data halaman (pages_json) wajib diisi.")
+
+    try:
+        pages_cfg = json.loads(str(raw_pages))
+    except Exception:
+        raise HTTPException(400, "Format pages_json tidak valid.")
+
+    if not isinstance(pages_cfg, list) or len(pages_cfg) == 0:
+        raise HTTPException(400, "Minimal harus ada 1 halaman kertas untuk diekspor.")
+
+    selected_formats = []
+    seen = set()
+    for raw_fmt in str(raw_formats).split(","):
+        fmt = raw_fmt.strip().lower()
+        if fmt in ("png", "jpg", "pdf") and fmt not in seen:
+            seen.add(fmt)
+            selected_formats.append(fmt)
+    if not selected_formats:
+        raise HTTPException(400, "Minimal pilih 1 format unduhan (png, jpg, atau pdf).")
+
+    files_by_index: dict[int, bytes] = {}
+    for idx, cfg in enumerate(pages_cfg):
+        if not isinstance(cfg, dict):
+            raise HTTPException(400, f"Konfigurasi halaman ke-{idx + 1} tidak valid.")
+        ink_w = str(cfg.get("ink_weight") or "normal")
+        if ink_w not in ("thin", "normal", "bold"):
+            raise HTTPException(400, f"Ketebalan tinta halaman ke-{idx + 1} tidak valid.")
+        p_filter = str(cfg.get("paper_filter") or "none")
+        if p_filter not in pipeline.VALID_FILTERS:
+            raise HTTPException(400, f"Filter halaman ke-{idx + 1} tidak valid.")
+        try:
+            pipeline._hex_to_rgb(str(cfg.get("ink_color") or "#141450"))
+        except Exception:
+            raise HTTPException(400, f"Warna tinta halaman ke-{idx + 1} tidak valid.")
+
+        upload_field = form.get(f"file_{idx}")
+        if upload_field is not None and hasattr(upload_field, "read"):
+            raw_bytes = await upload_field.read()
+            if raw_bytes:
+                files_by_index[idx] = raw_bytes
+
+    try:
+        batch_res = pipeline.run_batch(
+            pages=pages_cfg,
+            selected_formats=selected_formats,
+            files_by_index=files_by_index,
+        )
+        fname = batch_res["filename"]
+        return JSONResponse(
+            content={
+                "download_url": f"/api/output/{fname}",
+                "filename": fname,
+                "is_zip": batch_res["is_zip"],
+                "ext": batch_res["ext"],
+                "total_pages": batch_res["total_pages"],
+                "formats": batch_res["formats"],
+            }
+        )
+    except NotAPaperError as e:
+        return JSONResponse(status_code=422, content={"detail": str(e), "code": "NOT_A_PAPER"})
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    except Exception:
+        raise HTTPException(500, "Terjadi kesalahan saat mengekspor kumpulan halaman.")
 
 
 @app.get("/api/output/{filename}")

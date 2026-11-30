@@ -237,7 +237,7 @@ body {
   align-items: flex-end;
   gap: 0px;
   height: 57px;
-  padding: 0 22px;
+  padding: 0 18px;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
   border-radius: var(--radius) var(--radius) 0 0;
@@ -248,9 +248,9 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 6px;
   height: 48px;
-  padding: 0 20px 9px;
+  padding: 0 14px 9px;
   border: 1px solid transparent;
   border-bottom: none;
   border-radius: 11px 11px 0 0;
@@ -259,13 +259,14 @@ body {
   font-family: inherit;
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   margin-bottom: 0;
   transition: color 0.14s, background-color 0.14s, height 0.14s, padding 0.14s;
   z-index: 1;
 }
 
-.folder-tab:hover:not(.active) {
+.folder-tab:hover:not(.active):not(:disabled) {
   background: var(--surface);
   color: var(--text);
 }
@@ -275,7 +276,7 @@ body {
   color: var(--text);
   font-weight: 600;
   height: 52px;
-  padding: 0 22px 7px;
+  padding: 0 16px 7px;
   border-top: 2.5px solid var(--accent);
   border-left: 1px solid var(--border);
   border-right: 1px solid var(--border);
@@ -1777,17 +1778,459 @@ textarea {
   box-shadow: none;
 }
 
-/* Filter tab disabled state */
-#tab-btn-filter:disabled,
+/* Filter & More tab disabled state */
+.folder-tab:disabled,
 .folder-tab.tab-disabled {
   opacity: 0.42;
   cursor: not-allowed;
   pointer-events: none;
 }
-#tab-btn-filter:disabled:hover,
+.folder-tab:disabled:hover,
 .folder-tab.tab-disabled:hover {
   background: transparent;
   color: var(--text-muted);
+}
+
+/* -- Apply for All Checklist (Filter Tab) -------------------------- */
+.apply-all-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.apply-all-row:hover {
+  border-color: #9aa0a6;
+}
+
+.apply-all-row.checked {
+  background: var(--bg);
+  border-color: var(--border-strong);
+  box-shadow: inset 0 0 0 1px rgba(32, 33, 36, 0.08);
+}
+
+.apply-all-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.apply-all-native {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.apply-all-box {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1.5px solid #9aa0a6;
+  background: var(--bg);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.apply-all-box svg {
+  opacity: 0;
+  transform: scale(0.7);
+  transition: opacity 0.12s ease, transform 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.apply-all-native:checked + .apply-all-box {
+  background: var(--border-strong);
+  border-color: var(--border-strong);
+}
+
+.apply-all-native:checked + .apply-all-box svg {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.apply-all-native:focus-visible + .apply-all-box {
+  outline: 2px solid var(--border-strong);
+  outline-offset: 2px;
+}
+
+.apply-all-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.apply-all-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.25;
+}
+
+.apply-all-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.3;
+  margin-top: 1px;
+}
+
+.apply-all-state {
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-muted);
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.apply-all-row.checked .apply-all-state {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+/* -- Tab 3: More (Multi-Halaman 2-Kolom Grid) ---------------------- */
+.more-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.more-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.more-header-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.more-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.more-count-pill {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.more-reload-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.more-reload-btn:hover,
+.more-reload-btn:focus-visible {
+  background: var(--border-strong);
+  border-color: var(--border-strong);
+  color: #ffffff;
+  outline: none;
+}
+
+.more-reload-btn.is-spinning svg {
+  animation: moreSpin 0.65s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes moreSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.more-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+
+.more-card,
+.more-add-card {
+  position: relative;
+  aspect-ratio: 4 / 5;
+  border-radius: 10px;
+  overflow: hidden;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease, opacity 0.16s ease;
+}
+
+.more-card {
+  border: 1px solid var(--border);
+  background: #ffffff;
+  cursor: grab;
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+}
+
+.more-card:active {
+  cursor: grabbing;
+}
+
+.more-card:hover {
+  border-color: #9aa0a6;
+}
+
+.more-card.active {
+  border-color: var(--border-strong);
+  box-shadow: inset 0 0 0 1px var(--border-strong), 0 8px 18px rgba(32, 33, 36, 0.10);
+}
+
+.more-card.is-dragging {
+  opacity: 0.42;
+}
+
+.more-card.drag-over {
+  border-color: #141450;
+  box-shadow: 0 0 0 2px #141450;
+  background: #f5f7fc;
+}
+
+.more-order-badge {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 3;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+.more-card.active .more-order-badge {
+  background: var(--border-strong);
+  border-color: var(--border-strong);
+  color: #ffffff;
+}
+
+.more-remove-btn {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 4;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.more-card:hover .more-remove-btn,
+.more-card:focus-within .more-remove-btn,
+.more-card.active .more-remove-btn {
+  opacity: 1;
+}
+
+.more-remove-btn:hover {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+}
+
+.more-card-thumb {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.more-card-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  display: block;
+  pointer-events: none;
+  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.more-card:hover .more-card-thumb img {
+  transform: scale(1.025);
+}
+
+.more-blank-sheet {
+  width: 100%;
+  height: 100%;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px 12px 14px;
+  text-align: center;
+}
+
+.more-blank-lines {
+  width: 58%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.more-blank-lines span {
+  display: block;
+  height: 2px;
+  width: 100%;
+  border-radius: 1px;
+  background: #eceef0;
+}
+
+.more-blank-lines span:last-child {
+  width: 68%;
+}
+
+.more-blank-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.more-card-foot {
+  padding: 7px 9px;
+  border-top: 1px solid #eceef0;
+  background: var(--surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.more-card.active .more-card-foot {
+  background: var(--bg);
+}
+
+.more-card-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.more-card-meta {
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Add New Paper (+) Card */
+.more-add-card {
+  border: 1.5px dashed #c8ccd0;
+  background: var(--surface);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  font-family: inherit;
+  color: var(--text-muted);
+  padding: 16px;
+}
+
+.more-add-card:hover,
+.more-add-card:focus-visible {
+  border-color: var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  outline: none;
+}
+
+.more-add-plus {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.more-add-card:hover .more-add-plus,
+.more-add-card:focus-visible .more-add-plus {
+  background: var(--border-strong);
+  border-color: var(--border-strong);
+  color: #ffffff;
+  transform: scale(1.08);
+}
+
+.more-add-label {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .more-reload-btn.is-spinning svg {
+    animation: none !important;
+  }
+  .more-card-thumb img,
+  .more-add-plus,
+  .apply-all-box {
+    transition: none !important;
+  }
 }
 
 /* Alert modal icon (warning/triangle style) */

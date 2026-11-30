@@ -9,7 +9,7 @@ import pickle
 import tempfile
 from collections import OrderedDict
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 from PIL import Image
 
 from paper_detector import detect_paper, PaperDetectionResult
@@ -18,7 +18,14 @@ from line_detector import detect_lines, annotate_lines, LineRegion
 from style_manager import load_style
 from variation_injector import pick_filtered_seed
 from handwriting_engine import render_text_to_lines
-from composer import compose, compose_preview, build_zip_bundle, _cv2_to_pil
+from composer import (
+    compose,
+    compose_preview,
+    build_zip_bundle,
+    _build_composited_image,
+    compose_batch,
+    _cv2_to_pil,
+)
 
 
 _MAX_CACHE = 8
@@ -248,19 +255,18 @@ def render_live(
     }
 
 
-def run(
+def _render_fullres_page_image(
+    *,
     image_bytes: Optional[bytes] = None,
     text: str = "",
     style_name: str = "casual",
     ink_color_hex: str = "#141450",
     seed: Optional[int] = None,
     paper_mode: str = "auto",
-    output_filename: Optional[str] = None,
     paper_id: Optional[str] = None,
     start_line: Optional[int] = None,
     ink_weight: str = "normal",
     chaos: float = 1.0,
-    zip_formats: Optional[List[str]] = None,
     paper_filter: str = "none",
     filter_opacity: float = 1.0,
     filter_contrast: float = 0.0,
@@ -268,7 +274,7 @@ def run(
     filter_shadows: float = 0.0,
     filter_saturation: float = 0.0,
 ) -> dict:
-    """Export hasil full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
+    """Siapkan komposisi RGB resolusi penuh beserta metadata untuk satu halaman."""
     cached = _cache_get(paper_id) if paper_id else None
 
     if cached is None:
@@ -320,6 +326,62 @@ def run(
         shadows=eff_shadows,
         saturation=eff_saturation,
     )
+    return {
+        "cached": cached,
+        "line_regions": line_regions,
+        "rendered_lines": rendered_lines,
+        "filtered_warped": filtered_warped,
+        "eff_start": eff_start,
+        "clamped_chaos": clamped_chaos,
+        "eff_filter": eff_filter,
+        "eff_opacity": eff_opacity,
+    }
+
+
+def run(
+    image_bytes: Optional[bytes] = None,
+    text: str = "",
+    style_name: str = "casual",
+    ink_color_hex: str = "#141450",
+    seed: Optional[int] = None,
+    paper_mode: str = "auto",
+    output_filename: Optional[str] = None,
+    paper_id: Optional[str] = None,
+    start_line: Optional[int] = None,
+    ink_weight: str = "normal",
+    chaos: float = 1.0,
+    zip_formats: Optional[List[str]] = None,
+    paper_filter: str = "none",
+    filter_opacity: float = 1.0,
+    filter_contrast: float = 0.0,
+    filter_brightness: float = 0.0,
+    filter_shadows: float = 0.0,
+    filter_saturation: float = 0.0,
+) -> dict:
+    """Export hasil full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
+    page_data = _render_fullres_page_image(
+        image_bytes=image_bytes,
+        text=text,
+        style_name=style_name,
+        ink_color_hex=ink_color_hex,
+        seed=seed,
+        paper_mode=paper_mode,
+        paper_id=paper_id,
+        start_line=start_line,
+        ink_weight=ink_weight,
+        chaos=chaos,
+        paper_filter=paper_filter,
+        filter_opacity=filter_opacity,
+        filter_contrast=filter_contrast,
+        filter_brightness=filter_brightness,
+        filter_shadows=filter_shadows,
+        filter_saturation=filter_saturation,
+    )
+    cached = page_data["cached"]
+    line_regions = page_data["line_regions"]
+    rendered_lines = page_data["rendered_lines"]
+    filtered_warped = page_data["filtered_warped"]
+
     out_path = compose(
         paper_img=filtered_warped,
         rendered_lines=rendered_lines,
@@ -339,16 +401,60 @@ def run(
         "preview_b64": preview_b64,
         "lines_detected": len(line_regions),
         "lines_filled": len(rendered_lines),
-        "start_line": eff_start,
+        "start_line": page_data["eff_start"],
         "paper_confidence": cached["paper_confidence"],
         "paper_method": cached["paper_method"],
         "style_used": style_name,
         "ink_weight": ink_weight,
         "seed_used": seed,
-        "chaos": clamped_chaos,
-        "paper_filter": eff_filter,
-        "filter_opacity": eff_opacity,
+        "chaos": page_data["clamped_chaos"],
+        "paper_filter": page_data["eff_filter"],
+        "filter_opacity": page_data["eff_opacity"],
     }
+
+
+def run_batch(
+    pages: List[dict],
+    selected_formats: Sequence[str],
+    files_by_index: Optional[dict[int, bytes]] = None,
+) -> dict:
+    """Render beberapa halaman kertas independen berurutan menjadi PDF multi-halaman / ZIP."""
+    if not pages:
+        raise ValueError("Tidak ada halaman kertas yang siap diekspor.")
+
+    files_map = files_by_index or {}
+    rgb_pages: List[Image.Image] = []
+    for idx, cfg in enumerate(pages):
+        raw_seed = cfg.get("seed")
+        seed_val = int(raw_seed) if raw_seed not in (None, "", "null") else None
+        raw_start = cfg.get("start_line")
+        start_val = int(raw_start) if raw_start not in (None, "", "null") else None
+
+        page_data = _render_fullres_page_image(
+            image_bytes=files_map.get(idx),
+            text=str(cfg.get("text") or ""),
+            style_name=str(cfg.get("style_name") or "casual"),
+            ink_color_hex=str(cfg.get("ink_color") or "#141450"),
+            seed=seed_val,
+            paper_mode=str(cfg.get("paper_mode") or "auto"),
+            paper_id=cfg.get("paper_id") or None,
+            start_line=start_val,
+            ink_weight=str(cfg.get("ink_weight") or "normal"),
+            chaos=float(cfg.get("chaos", 1.0)),
+            paper_filter=str(cfg.get("paper_filter") or "none"),
+            filter_opacity=float(cfg.get("filter_opacity", 1.0)),
+            filter_contrast=float(cfg.get("filter_contrast", 0.0)),
+            filter_brightness=float(cfg.get("filter_brightness", 0.0)),
+            filter_shadows=float(cfg.get("filter_shadows", 0.0)),
+            filter_saturation=float(cfg.get("filter_saturation", 0.0)),
+        )
+        rgb_img = _build_composited_image(
+            page_data["filtered_warped"],
+            page_data["rendered_lines"],
+        )
+        rgb_pages.append(rgb_img)
+
+    return compose_batch(rgb_pages=rgb_pages, formats=selected_formats)
 
 
 def _hex_to_rgb(hex_color: str) -> Tuple[int, int, int]:

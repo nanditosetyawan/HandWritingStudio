@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=19" />
+  <link rel="stylesheet" href="/static/style.css?v=20" />
 </head>
 <body>
   <header class="topbar">
@@ -71,11 +71,30 @@
             data-left-tab="filter"
             role="tab"
             aria-selected="false"
+            disabled
           >
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
               <path d="M2 3.5h12l-4.5 5.2v3.6l-3 1.4V8.7L2 3.5Z" stroke-linejoin="round" />
             </svg>
             <span>Filter</span>
+          </button>
+
+          <button
+            type="button"
+            id="tab-btn-more"
+            class="folder-tab"
+            data-left-tab="more"
+            role="tab"
+            aria-selected="false"
+            disabled
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <rect x="2.2" y="2.2" width="4.8" height="5.2" rx="1" />
+              <rect x="9" y="2.2" width="4.8" height="5.2" rx="1" />
+              <rect x="2.2" y="8.8" width="4.8" height="5.2" rx="1" />
+              <path d="M11.4 9.5v3.8M9.5 11.4h3.8" stroke-linecap="round" />
+            </svg>
+            <span>More</span>
           </button>
         </div>
 
@@ -253,6 +272,22 @@
                 <p class="hint">Ubah suasana kertas seketika di pratinjau kanan tanpa mengurangi ketajaman huruf.</p>
               </div>
             </div>
+
+            <label class="apply-all-row" id="filter-apply-all-row" for="chk-apply-filter-all">
+              <span class="apply-all-left">
+                <input type="checkbox" id="chk-apply-filter-all" class="apply-all-native" />
+                <span class="apply-all-box" aria-hidden="true">
+                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4">
+                    <polyline points="3.5 8.5 6.8 11.8 12.8 4.8" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </span>
+                <span class="apply-all-copy">
+                  <span class="apply-all-title">Apply for all</span>
+                  <span class="apply-all-sub" id="apply-all-hint">Hanya diterapkan pada kertas yang sedang dibuka</span>
+                </span>
+              </span>
+              <span class="apply-all-state" id="apply-all-badge">Kertas ini</span>
+            </label>
 
             <div class="filter-grid" id="filter-grid">
               <button type="button" class="filter-card active" data-filter="none">
@@ -432,6 +467,35 @@
               <button type="button" id="btn-filter-reset" class="btn-danger-full" disabled>
                 Reset Filter
               </button>
+            </div>
+          </div>
+
+          <!-- Tab 3: More (Multi-Halaman Kertas) -->
+          <div id="pane-more" class="left-pane more-pane hidden">
+            <div class="more-header">
+              <div class="more-header-copy">
+                <div class="more-title-row">
+                  <span class="field-label" style="margin-bottom: 0;">Daftar Halaman</span>
+                  <span id="more-page-count" class="more-count-pill">1 halaman</span>
+                </div>
+                <p class="hint">Seret kotak untuk ubah urutan halaman ekspor PDF</p>
+              </div>
+              <button
+                type="button"
+                id="btn-more-reload"
+                class="more-reload-btn"
+                title="Refresh &amp; sinkronkan pratinjau halaman"
+                aria-label="Muat ulang pratinjau halaman"
+              >
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true">
+                  <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6" stroke-linecap="round" />
+                  <polyline points="13.5 2.4 13.5 5.2 10.7 5.2" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+            </div>
+
+            <div id="more-grid" class="more-grid">
+              <!-- Diisi dinamis: kartu kertas (2 kolom) + tombol + Tambah Kertas -->
             </div>
           </div>
         </div>
@@ -828,6 +892,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=17"></script>
+  <script src="/static/app.js?v=20"></script>
 </body>
 </html>

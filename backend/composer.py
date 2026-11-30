@@ -124,6 +124,97 @@ def build_zip_bundle(stem_path: Path, formats: Sequence[str]) -> Path:
     return zip_path
 
 
+def compose_batch(
+    rgb_pages: Sequence[Image.Image],
+    formats: Sequence[str],
+    output_stem: Optional[str] = None,
+    jpeg_quality: int = 96,
+) -> dict:
+    """
+    Export kumpulan halaman terurut (`1..N`) ke PDF multi-halaman dan/atau PNG/JPG.
+    - Jika multi-halaman dan format hanya 'pdf': hasilkan 1 file .pdf langsung (1 kotak = 1 halaman).
+    - Jika format > 1 atau multi-halaman dengan PNG/JPG: kemas ke 1 arsip .zip berurutan.
+    """
+    if not rgb_pages:
+        raise ValueError("Minimal harus ada 1 halaman kertas untuk diekspor.")
+
+    valid = []
+    seen = set()
+    for fmt in formats:
+        f = fmt.strip().lower()
+        if f in ("png", "jpg", "pdf") and f not in seen:
+            seen.add(f)
+            valid.append(f)
+    if not valid:
+        raise ValueError("Minimal pilih 1 format export (png, jpg, atau pdf).")
+
+    if output_stem is None:
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        uid = str(uuid.uuid4())[:6]
+        output_stem = f"handwriting_{ts}_{uid}"
+
+    bundle_files: List[Tuple[Path, str]] = []
+    is_single_page = len(rgb_pages) == 1
+
+    if "pdf" in valid:
+        pdf_path = OUTPUT_DIR / f"{output_stem}.pdf"
+        rgb_list = [im.convert("RGB") for im in rgb_pages]
+        if len(rgb_list) == 1:
+            rgb_list[0].save(str(pdf_path), "PDF", resolution=200.0, quality=jpeg_quality, subsampling=0)
+        else:
+            rgb_list[0].save(
+                str(pdf_path),
+                "PDF",
+                save_all=True,
+                append_images=rgb_list[1:],
+                resolution=200.0,
+                quality=jpeg_quality,
+                subsampling=0,
+            )
+        bundle_files.append((pdf_path, f"{output_stem}.pdf"))
+
+    for img_fmt in ("png", "jpg"):
+        if img_fmt not in valid:
+            continue
+        for idx, page_im in enumerate(rgb_pages, start=1):
+            rgb = page_im.convert("RGB")
+            fname = f"{output_stem}.{img_fmt}" if is_single_page else f"{output_stem}_hal_{idx:02d}.{img_fmt}"
+            fpath = OUTPUT_DIR / fname
+            if img_fmt == "png":
+                rgb.save(str(fpath), "PNG", compress_level=6)
+            else:
+                rgb.save(str(fpath), "JPEG", quality=jpeg_quality, subsampling=0, optimize=True)
+            arc_name = fname if is_single_page else f"halaman_{idx:02d}.{img_fmt}"
+            bundle_files.append((fpath, arc_name))
+
+    needs_zip = len(valid) >= 2 or (not is_single_page and any(f in ("png", "jpg") for f in valid))
+    if not needs_zip:
+        target_path, _ = bundle_files[0]
+        return {
+            "output_path": str(target_path),
+            "filename": target_path.name,
+            "is_zip": False,
+            "ext": valid[0],
+            "total_pages": len(rgb_pages),
+            "formats": valid,
+        }
+
+    zip_path = OUTPUT_DIR / f"{output_stem}.zip"
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for fpath, arcname in bundle_files:
+            if fpath.exists():
+                zf.write(fpath, arcname=arcname)
+
+    return {
+        "output_path": str(zip_path),
+        "filename": zip_path.name,
+        "is_zip": True,
+        "ext": "zip",
+        "total_pages": len(rgb_pages),
+        "formats": valid,
+    }
+
+
 def compose_preview(
     paper_img,
     rendered_lines: List[Tuple],
