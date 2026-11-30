@@ -12,9 +12,35 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=24" />
+  <link rel="stylesheet" href="/static/style.css?v=25" />
 </head>
 <body>
+  <!-- Splash Loading Screen (Monochrome White & Black) -->
+  <div id="page-loader" class="page-loader" role="status" aria-live="polite" aria-label="Memuat HandWriting">
+    <div class="loader-stage">
+      <div class="loader-orbit">
+        <svg class="loader-ring-svg" width="60" height="60" viewBox="0 0 60 60" fill="none" aria-hidden="true">
+          <circle cx="30" cy="30" r="27" stroke="#e8eaed" stroke-width="2" />
+          <circle
+            class="loader-ring-arc"
+            cx="30"
+            cy="30"
+            r="27"
+            stroke="#202124"
+            stroke-width="2.5"
+            stroke-linecap="round"
+            stroke-dasharray="58 112"
+          />
+        </svg>
+        <span class="loader-core-mark" aria-hidden="true">HW</span>
+      </div>
+      <div class="loader-wordmark">
+        <span class="loader-title">HandWriting</span>
+        <span class="loader-sub">Menyiapkan ruang kerja</span>
+      </div>
+    </div>
+  </div>
+
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
@@ -969,6 +995,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=25"></script>
+  <script src="/static/app.js?v=26"></script>
 </body>
 </html>

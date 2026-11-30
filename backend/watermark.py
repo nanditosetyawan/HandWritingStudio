@@ -15,18 +15,12 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 WATERMARK_TEXT = "MADE BY GITHUB @nanditosetyawan"
 
-_FONT_CANDIDATES = (
-    Path(r"C:\Windows\Fonts\segoeui.ttf"),    # Segoe UI Regular + stroke tipis (~50% lebih tebal dari Semilight)
-    Path(r"C:\Windows\Fonts\calibri.ttf"),
-    Path(r"C:\Windows\Fonts\arial.ttf"),
-    Path(r"C:\Windows\Fonts\segoeuisl.ttf"),
-)
+_WATERMARK_FONT = Path(__file__).resolve().parent.parent / "fonts" / "watermark" / "watermark.ttf"
 
 
 def _resolve_watermark_font_path() -> Optional[str]:
-    for cand in _FONT_CANDIDATES:
-        if cand.is_file():
-            return str(cand)
+    if _WATERMARK_FONT.is_file():
+        return str(_WATERMARK_FONT)
     return None
 
 
@@ -43,7 +37,10 @@ def _build_watermark_stamp(font_size: int, text: str) -> Image.Image:
     if font_path:
         font = ImageFont.truetype(font_path, size=hi_size)
     else:
-        font = ImageFont.load_default()
+        try:
+            font = ImageFont.load_default(size=hi_size)
+        except TypeError:
+            font = ImageFont.load_default()
 
     stroke_hi = max(1, hi_size // 34)
     probe = Image.new("RGBA", (8, 8), (0, 0, 0, 0))

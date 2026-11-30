@@ -208,9 +208,24 @@ const els = {
   statStyle: document.getElementById("stat-style"),
 };
 
-// ── Init ─────────────────────────────────────────────────────────────────────
+// ── Init & Splash Loader ─────────────────────────────────────────────────────
+
+const pageLoaderEl = document.getElementById("page-loader");
+let loaderDismissed = false;
+
+function dismissPageLoader() {
+  if (loaderDismissed || !pageLoaderEl) return;
+  loaderDismissed = true;
+  pageLoaderEl.classList.add("is-leaving");
+  setTimeout(() => {
+    pageLoaderEl.classList.add("hidden");
+  }, 380);
+}
 
 async function init() {
+  const loaderStart = performance.now();
+  const safetyTimer = setTimeout(dismissPageLoader, 3500);
+
   state.watermarkEnabled = true;
   if (els.watermarkToggle) els.watermarkToggle.checked = true;
   syncWatermarkUI();
@@ -227,7 +242,14 @@ async function init() {
     }
   }
 
-  await loadStyles();
+  try {
+    await loadStyles();
+  } finally {
+    clearTimeout(safetyTimer);
+    const elapsed = performance.now() - loaderStart;
+    const remain = Math.max(0, 620 - elapsed);
+    setTimeout(dismissPageLoader, remain);
+  }
 }
 
 function createStyleCardEl(styleMeta, onPick) {
