@@ -12,13 +12,18 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=22" />
+  <link rel="stylesheet" href="/static/style.css?v=24" />
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <span class="brand-mark">HW</span>
+        <button
+          type="button"
+          id="btn-hw-secret"
+          class="brand-mark hw-secret-trigger"
+          aria-label="HandWriting"
+        >HW</button>
         <span class="brand-name">HandWriting</span>
       </div>
       <nav class="topbar-nav">
@@ -881,7 +886,7 @@
           </button>
         </div>
         <span class="macos-window-title" id="more-fonts-title">Gaya Tulisan Lainnya</span>
-        <span class="more-drag-pill" title="Seret ke kiri atau kanan" aria-hidden="true">Seret ↔</span>
+        <span class="macos-titlebar-spacer" aria-hidden="true"></span>
       </div>
 
       <div class="more-fonts-body" id="more-fonts-body">
@@ -892,6 +897,40 @@
 
       <div class="modal-footer about-footer">
         <span class="modal-foot-note">Geser bilah judul ke kiri atau kanan untuk melihat hasil di sisi kanan · <kbd class="inline-kbd">Esc</kbd> untuk tutup</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Hidden Watermark (macOS Style Window) -->
+  <div id="watermark-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="watermark-modal-title">
+    <div class="modal-card about-modal-card watermark-modal-card" id="watermark-modal-card">
+      <div class="macos-titlebar">
+        <div class="macos-traffic" role="group" aria-label="Kontrol jendela watermark">
+          <button type="button" id="wm-btn-close" class="mac-dot mac-red" title="Tutup jendela" aria-label="Tutup jendela">
+            <svg width="7" height="7" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M2 2l6 6M8 2L2 8" stroke-linecap="round" />
+            </svg>
+          </button>
+          <span class="mac-dot mac-yellow mac-dot-passive" aria-hidden="true"></span>
+          <span class="mac-dot mac-green mac-dot-passive" aria-hidden="true"></span>
+        </div>
+        <span class="macos-window-title" id="watermark-modal-title">Watermark</span>
+        <span class="macos-titlebar-spacer" aria-hidden="true"></span>
+      </div>
+
+      <div class="watermark-window-body">
+        <label class="wm-setting-row" for="watermark-toggle">
+          <span class="wm-label-title">Watermark</span>
+          <span class="wm-control-group">
+            <span id="watermark-state-text" class="wm-state-badge is-on">ON</span>
+            <span class="wm-switch">
+              <input type="checkbox" id="watermark-toggle" checked aria-label="Aktifkan watermark output" />
+              <span class="wm-switch-track">
+                <span class="wm-switch-thumb"></span>
+              </span>
+            </span>
+          </span>
+        </label>
       </div>
     </div>
   </div>
@@ -930,6 +969,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=23"></script>
+  <script src="/static/app.js?v=25"></script>
 </body>
 </html>

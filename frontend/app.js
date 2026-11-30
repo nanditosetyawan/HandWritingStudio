@@ -69,6 +69,7 @@ const state = {
   leftTab: "controls",
   applyFilterAll: false,
   globalFilter: defaultFilterState(),
+  watermarkEnabled: true,
   downloadFormats: new Set(),
   downloadInFlight: false,
   draggedPageId: null,
@@ -89,6 +90,12 @@ function getReadyPagesForExport() {
 const els = {
   btnAbout: document.getElementById("btn-about"),
   btnHelp: document.getElementById("btn-help"),
+  btnHwSecret: document.getElementById("btn-hw-secret"),
+  watermarkModal: document.getElementById("watermark-modal"),
+  watermarkModalCard: document.getElementById("watermark-modal-card"),
+  wmBtnClose: document.getElementById("wm-btn-close"),
+  watermarkToggle: document.getElementById("watermark-toggle"),
+  watermarkStateText: document.getElementById("watermark-state-text"),
   tabBtnControls: document.getElementById("tab-btn-controls"),
   tabBtnFilter: document.getElementById("tab-btn-filter"),
   tabBtnMore: document.getElementById("tab-btn-more"),
@@ -204,6 +211,9 @@ const els = {
 // ── Init ─────────────────────────────────────────────────────────────────────
 
 async function init() {
+  state.watermarkEnabled = true;
+  if (els.watermarkToggle) els.watermarkToggle.checked = true;
+  syncWatermarkUI();
   syncDomFromActivePage();
   renderMoreGrid();
   try {
@@ -314,13 +324,13 @@ async function loadStyles() {
     moreBtn.id = "btn-more-styles";
     moreBtn.className = "style-card style-card-more";
     moreBtn.innerHTML = `
-      <span class="style-card-head">
+      <span class="style-card-more-body">
         <span class="style-card-title">More</span>
-        <svg class="style-card-more-arrow" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-          <path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
+        <span class="style-card-sub">${moreStyles.length} font lainnya</span>
       </span>
-      <span class="style-card-sub">${moreStyles.length} font lainnya</span>
+      <svg class="style-card-more-arrow" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+        <path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
     `;
     moreBtn.addEventListener("click", toggleMoreFontsModal);
     els.styleGrid.appendChild(moreBtn);
@@ -1357,6 +1367,11 @@ async function downloadAsImage() {
     let url;
     let downloadName;
 
+    const wmEnabled = els.watermarkToggle
+      ? Boolean(els.watermarkToggle.checked)
+      : Boolean(state.watermarkEnabled);
+    state.watermarkEnabled = wmEnabled;
+
     if (readyPages.length === 1) {
       const p = readyPages[0];
       const buildSingleForm = (forceFile) => {
@@ -1376,6 +1391,7 @@ async function downloadAsImage() {
         fd.append("start_line", String(clampStartLine(p.startLine, p)));
         fd.append("formats", selected.join(","));
         fd.append("seed", getEffectiveSeedForPage(p));
+        fd.append("watermark", wmEnabled ? "true" : "false");
         return fd;
       };
 
@@ -1423,6 +1439,7 @@ async function downloadAsImage() {
         });
         fd.append("pages_json", JSON.stringify(pagesMeta));
         fd.append("formats", selected.join(","));
+        fd.append("watermark", wmEnabled ? "true" : "false");
         return fd;
       };
 
@@ -2136,12 +2153,56 @@ if (els.moreFontsTitlebar && els.moreFontsCard) {
   });
 }
 
+// ── Modal Hidden Watermark (Trigger via Icon HW di Header) ─────────────────
+
+function syncWatermarkUI() {
+  const on = els.watermarkToggle
+    ? Boolean(els.watermarkToggle.checked)
+    : Boolean(state.watermarkEnabled);
+  state.watermarkEnabled = on;
+  if (els.watermarkStateText) {
+    els.watermarkStateText.textContent = on ? "ON" : "OFF";
+    els.watermarkStateText.classList.toggle("is-on", on);
+  }
+}
+
+function openWatermarkModal() {
+  if (!els.watermarkModal) return;
+  syncWatermarkUI();
+  els.watermarkModal.classList.remove("hidden");
+}
+
+function closeWatermarkModal() {
+  if (!els.watermarkModal) return;
+  els.watermarkModal.classList.add("hidden");
+}
+
+if (els.btnHwSecret) {
+  els.btnHwSecret.addEventListener("click", openWatermarkModal);
+}
+if (els.wmBtnClose) {
+  els.wmBtnClose.addEventListener("click", closeWatermarkModal);
+}
+if (els.watermarkModal) {
+  els.watermarkModal.addEventListener("click", (e) => {
+    if (e.target === els.watermarkModal) closeWatermarkModal();
+  });
+}
+if (els.watermarkToggle) {
+  els.watermarkToggle.addEventListener("change", () => {
+    state.watermarkEnabled = Boolean(els.watermarkToggle.checked);
+    syncWatermarkUI();
+  });
+}
+
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (els.alertModal && !els.alertModal.classList.contains("hidden")) {
       closeAlertModal();
     } else if (!els.notPaperModal.classList.contains("hidden")) {
       closeNotPaperModal();
+    } else if (els.watermarkModal && !els.watermarkModal.classList.contains("hidden")) {
+      closeWatermarkModal();
     } else if (els.aboutModal && !els.aboutModal.classList.contains("hidden")) {
       closeAboutModal();
     } else if (els.moreFontsModal && !els.moreFontsModal.classList.contains("hidden")) {

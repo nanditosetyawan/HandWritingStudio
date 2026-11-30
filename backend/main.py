@@ -89,6 +89,19 @@ def _validate_text_length(text: str, page_num: Optional[int] = None) -> None:
         )
 
 
+def _parse_bool_flag(raw_val, default: bool = False) -> bool:
+    if raw_val is None:
+        return default
+    if isinstance(raw_val, bool):
+        return raw_val
+    norm = str(raw_val).strip().lower()
+    if norm in ("true", "1", "yes", "on"):
+        return True
+    if norm in ("false", "0", "no", "off", ""):
+        return False
+    raise HTTPException(400, "Parameter boolean tidak valid.")
+
+
 @app.middleware("http")
 async def disable_static_cache(request: Request, call_next):
     response = await call_next(request)
@@ -276,8 +289,10 @@ async def render_handwriting(
     filter_brightness: float = Form(0.0),
     filter_shadows: float = Form(0.0),
     filter_saturation: float = Form(0.0),
+    watermark: str = Form("false"),
 ):
     """Export full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
+    watermark_on = _parse_bool_flag(watermark, False)
     if ink_weight not in ("thin", "normal", "bold"):
         raise HTTPException(400, "ink_weight harus 'thin', 'normal', atau 'bold'.")
     if paper_filter not in pipeline.VALID_FILTERS:
@@ -336,6 +351,7 @@ async def render_handwriting(
             filter_brightness=clamped_brightness,
             filter_shadows=clamped_shadows,
             filter_saturation=clamped_saturation,
+            watermark=watermark_on,
         )
         fname_jpg = Path(result["output_path"]).name
         fname_png = Path(result["output_png_path"]).name
@@ -432,11 +448,13 @@ async def render_batch_endpoint(request: Request):
                 files_by_index[idx] = raw_bytes
 
     try:
+        watermark_on = _parse_bool_flag(form.get("watermark"), False)
         batch_res = await run_in_threadpool(
             pipeline.run_batch,
             pages=pages_cfg,
             selected_formats=selected_formats,
             files_by_index=files_by_index,
+            watermark=watermark_on,
         )
         fname = batch_res["filename"]
         return JSONResponse(

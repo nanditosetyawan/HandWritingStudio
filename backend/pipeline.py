@@ -465,6 +465,7 @@ def run(
     filter_brightness: float = 0.0,
     filter_shadows: float = 0.0,
     filter_saturation: float = 0.0,
+    watermark: bool = False,
 ) -> dict:
     """Export hasil full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
     page_data = _render_fullres_page_image(
@@ -494,6 +495,7 @@ def run(
         paper_img=filtered_warped,
         rendered_lines=rendered_lines,
         output_filename=output_filename,
+        watermark=bool(watermark),
     )
     preview_b64 = compose_preview(filtered_warped, rendered_lines, max_size=1650)
 
@@ -525,6 +527,7 @@ def run_batch(
     pages: List[dict],
     selected_formats: Sequence[str],
     files_by_index: Optional[dict[int, bytes]] = None,
+    watermark: bool = False,
 ) -> dict:
     """Render beberapa halaman kertas independen berurutan menjadi PDF multi-halaman / ZIP."""
     if not pages:
@@ -571,7 +574,11 @@ def run_batch(
         )
         rgb_pages.append(rgb_img)
 
-    return compose_batch(rgb_pages=rgb_pages, formats=selected_formats)
+    return compose_batch(
+        rgb_pages=rgb_pages,
+        formats=selected_formats,
+        watermark=bool(watermark),
+    )
 
 
 def _hex_to_rgb(hex_color: str) -> Tuple[int, int, int]:

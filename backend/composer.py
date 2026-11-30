@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import List, Tuple, Optional, Sequence
 from PIL import Image, ImageFilter
 
+from watermark import apply_watermark
+
 OUTPUT_DIR = Path(__file__).parent.parent / "output"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -93,9 +95,12 @@ def compose(
     paper_detection_result=None,
     output_filename: Optional[str] = None,
     jpeg_quality: int = 96,
+    watermark: bool = False,
 ) -> Path:
     """Composite dan simpan hasil HD ke folder output/ (JPG + PNG + PDF)."""
     result_rgb = _build_composited_image(paper_img, rendered_lines)
+    if watermark:
+        result_rgb = apply_watermark(result_rgb)
 
     output_filename = _safe_output_stem(output_filename, prefix="result")
 
@@ -139,6 +144,7 @@ def compose_batch(
     formats: Sequence[str],
     output_stem: Optional[str] = None,
     jpeg_quality: int = 96,
+    watermark: bool = False,
 ) -> dict:
     """
     Export kumpulan halaman terurut (`1..N`) ke PDF multi-halaman dan/atau PNG/JPG.
@@ -166,7 +172,9 @@ def compose_batch(
 
     output_stem = _safe_output_stem(output_stem, prefix="handwriting")
 
-    n_pages = len(rgb_pages)
+    export_pages = [apply_watermark(im) for im in rgb_pages] if watermark else list(rgb_pages)
+
+    n_pages = len(export_pages)
     is_single_page = n_pages == 1
     multi_formats = len(valid) >= 2
     idx_pad = max(2, len(str(n_pages)))
@@ -177,7 +185,7 @@ def compose_batch(
     if "pdf" in valid:
         pdf_path = OUTPUT_DIR / f"{output_stem}.pdf"
         # Hindari duplikasi salinan gambar full-res bila sudah berformat RGB
-        rgb_list = [im if im.mode == "RGB" else im.convert("RGB") for im in rgb_pages]
+        rgb_list = [im if im.mode == "RGB" else im.convert("RGB") for im in export_pages]
         if n_pages == 1:
             rgb_list[0].save(str(pdf_path), "PDF", resolution=200.0, quality=jpeg_quality, subsampling=0)
         else:
@@ -199,7 +207,7 @@ def compose_batch(
             continue
 
         if is_single_page:
-            rgb = rgb_pages[0] if rgb_pages[0].mode == "RGB" else rgb_pages[0].convert("RGB")
+            rgb = export_pages[0] if export_pages[0].mode == "RGB" else export_pages[0].convert("RGB")
             fname = f"{output_stem}.{img_fmt}"
             fpath = OUTPUT_DIR / fname
             if img_fmt == "png":
@@ -211,7 +219,7 @@ def compose_batch(
             continue
 
         fmt_disk_files: List[Tuple[Path, str]] = []
-        for idx, page_im in enumerate(rgb_pages, start=1):
+        for idx, page_im in enumerate(export_pages, start=1):
             rgb = page_im if page_im.mode == "RGB" else page_im.convert("RGB")
             seq_name = f"{idx:0{idx_pad}d}.{img_fmt}"
             disk_path = OUTPUT_DIR / f"{output_stem}_{seq_name}"
