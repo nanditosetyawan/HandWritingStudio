@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=27" />
+  <link rel="stylesheet" href="/static/style.css?v=28" />
 </head>
 <body>
   <!-- Splash Loading Screen (Monochrome White & Black) -->
@@ -155,6 +155,13 @@
                 <button type="button" id="btn-detect" class="btn-outline btn-sm" disabled>
                   Deteksi Garis
                 </button>
+              </div>
+              <div class="row-between mt-8">
+                <span class="hint">Potong tepi kertas</span>
+                <div class="pill-group" id="crop-group" role="group" aria-label="Mode potong tepi kertas">
+                  <button type="button" class="pill active" data-crop="auto" title="Luruskan &amp; rapikan tepi kertas otomatis (foto lurus pas tetap utuh)">Auto</button>
+                  <button type="button" class="pill" data-crop="original" title="Tanpa crop &amp; tanpa zoom — gunakan foto asli apa adanya">Tanpa Crop</button>
+                </div>
               </div>
               <div class="row-between mt-8">
                 <label class="hint" for="start-line-input">
@@ -1028,6 +1035,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=27"></script>
+  <script src="/static/app.js?v=28"></script>
 </body>
 </html>

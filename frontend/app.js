@@ -32,6 +32,7 @@ function createBlankPage(defaultStyleName = "casual", sharedFilter = null) {
     paperId: null,
     totalLines: null,
     mode: "auto",
+    cropMode: "auto",
     startLine: 2,
     text: "",
     styleName: defaultStyleName,
@@ -143,6 +144,7 @@ const els = {
   fileInput: document.getElementById("file-input"),
   fileName: document.getElementById("file-name"),
   modeGroup: document.getElementById("mode-group"),
+  cropGroup: document.getElementById("crop-group"),
   startLineStepper: document.getElementById("start-line-stepper"),
   startLineInput: document.getElementById("start-line-input"),
   startLineRange: document.getElementById("start-line-range"),
@@ -661,10 +663,16 @@ function syncDomFromActivePage() {
     els.dropzone.classList.remove("has-file");
   }
 
-  // Paper mode
+  // Paper mode & crop mode
   els.modeGroup.querySelectorAll(".pill").forEach((p) => {
     p.classList.toggle("active", p.dataset.mode === page.mode);
   });
+  if (els.cropGroup) {
+    const activeCrop = page.cropMode === "original" ? "original" : "auto";
+    els.cropGroup.querySelectorAll(".pill").forEach((p) => {
+      p.classList.toggle("active", p.dataset.crop === activeCrop);
+    });
+  }
 
   // Start line
   els.startLineInput.value = String(page.startLine);
@@ -1066,6 +1074,7 @@ async function detectPaperForPage(pageId, showSpinner = true) {
   if (!page || !page.file) return null;
 
   const reqFile = page.file;
+  const reqCropMode = page.cropMode === "original" ? "original" : "auto";
   page._detectInFlight = true;
   if (showSpinner && state.activePageId === pageId) {
     setDetectLoading(true);
@@ -1076,12 +1085,14 @@ async function detectPaperForPage(pageId, showSpinner = true) {
     fd.append("file", reqFile);
     fd.append("mode", page.mode);
     fd.append("start_line", String(clampStartLine(page.startLine, page)));
+    fd.append("crop_paper", reqCropMode === "original" ? "false" : "true");
 
     const res = await fetch("/api/detect-paper", { method: "POST", body: fd });
     const data = await res.json();
 
     const latestPage = getPageById(pageId);
-    if (!latestPage || latestPage.file !== reqFile) return null;
+    const latestCropMode = latestPage && latestPage.cropMode === "original" ? "original" : "auto";
+    if (!latestPage || latestPage.file !== reqFile || latestCropMode !== reqCropMode) return null;
 
     if (!res.ok) {
       if (data && data.code === "NOT_A_PAPER") {
@@ -1099,15 +1110,17 @@ async function detectPaperForPage(pageId, showSpinner = true) {
     }
     latestPage.previews.lines = `data:image/png;base64,${data.line_preview_b64}`;
     latestPage.previews.paper = `data:image/png;base64,${data.paper_preview_b64}`;
-    latestPage.stats = {
-      linesText: `Baris terdeteksi: ${data.total_lines} (mulai #${latestPage.startLine})`,
-      confText: `${(data.paper_method || "cv").toUpperCase()} · ${Math.round(data.paper_confidence * 100)}%`,
-      styleText: `Mode: ${latestPage.mode}`,
-    };
-
     const needLiveRender = Boolean(
       latestPage.text.trim() || latestPage._livePending || hasCustomFilterActive(latestPage.filter)
     );
+    latestPage.stats = {
+      linesText: `Baris terdeteksi: ${data.total_lines} (mulai #${latestPage.startLine})`,
+      confText: `${(data.paper_method || "cv").toUpperCase()} · ${Math.round(data.paper_confidence * 100)}%`,
+      styleText:
+        needLiveRender && latestPage.stats && latestPage.stats.styleText
+          ? latestPage.stats.styleText
+          : `Mode: ${latestPage.mode}`,
+    };
     if (needLiveRender) {
       latestPage.activeTab = "result";
     } else if (showSpinner) {
@@ -1190,87 +1203,104 @@ async function flushLiveRenderForPage(pageId) {
 
   if (page._liveInFlight) {
     page._livePending = true;
+    if (page._livePromise) return page._livePromise;
     return;
   }
 
-  const reqPaperId = page.paperId;
   page._liveInFlight = true;
-  page._livePending = false;
   if (state.activePageId === pageId) {
     setLiveSyncing(true);
   }
 
-  try {
-    const fd = new FormData();
-    fd.append("paper_id", reqPaperId);
-    fd.append("text", page.text);
-    fd.append("style_name", page.styleName);
-    fd.append("ink_color", page.inkColor);
-    fd.append("ink_weight", page.inkWeight);
-    fd.append("chaos", String(page.chaos));
-    appendFilterParamsFromObj(fd, page.filter);
-    fd.append("start_line", String(clampStartLine(page.startLine, page)));
-    fd.append("seed", getEffectiveSeedForPage(page));
+  const runner = (async () => {
+    try {
+      while (true) {
+        const cur = getPageById(pageId);
+        if (!cur || !cur.paperId) break;
+        const reqPaperId = cur.paperId;
+        cur._livePending = false;
 
-    const res = await fetch("/api/render-live", {
-      method: "POST",
-      body: fd,
-    });
-    const data = await res.json();
+        const fd = new FormData();
+        fd.append("paper_id", reqPaperId);
+        fd.append("text", cur.text);
+        fd.append("style_name", cur.styleName);
+        fd.append("ink_color", cur.inkColor);
+        fd.append("ink_weight", cur.inkWeight);
+        fd.append("chaos", String(cur.chaos));
+        appendFilterParamsFromObj(fd, cur.filter);
+        fd.append("start_line", String(clampStartLine(cur.startLine, cur)));
+        fd.append("seed", getEffectiveSeedForPage(cur));
 
-    const latest = getPageById(pageId);
-    if (!latest || latest.paperId !== reqPaperId) return;
+        const res = await fetch("/api/render-live", {
+          method: "POST",
+          body: fd,
+        });
+        const data = await res.json();
 
-    if (!res.ok) {
-      if (res.status === 404 && latest.file) {
-        latest._liveInFlight = false;
-        await detectPaperForPage(pageId, false);
-        return;
+        const latest = getPageById(pageId);
+        if (!latest) break;
+        if (latest.paperId !== reqPaperId) {
+          if (latest._livePending) continue;
+          break;
+        }
+
+        if (!res.ok) {
+          if (res.status === 404 && latest.file) {
+            latest._liveInFlight = false;
+            latest._livePromise = null;
+            await detectPaperForPage(pageId, false);
+            return;
+          }
+          throw new Error(data.detail || "Gagal render live");
+        }
+
+        latest.previews.result = `data:image/jpeg;base64,${data.preview_b64}`;
+        latest.activeTab = "result";
+
+        const chaosLabel = latest.chaosAuto ? "Auto" : `${Math.round(latest.chaos * 100)}%`;
+        const f = latest.filter;
+        const filterInfo =
+          f.paperFilter !== "none"
+            ? ` · ${FILTER_LABELS[f.paperFilter] || f.paperFilter}`
+            : hasCustomFilterActive(f)
+              ? " · Filter Kustom"
+              : "";
+        latest.stats = {
+          linesText: `Baris: ${data.lines_filled} / ${data.lines_detected}`,
+          confText: `${(data.paper_method || "cv").toUpperCase()} · ${Math.round(data.paper_confidence * 100)}%`,
+          styleText: `Style: ${state.styleNameById[data.style_used] || data.style_used} · ${data.ink_weight || latest.inkWeight} · Acak ${chaosLabel}${filterInfo}`,
+        };
+
+        if (state.activePageId === pageId) {
+          syncTabUI();
+          renderActivePreview();
+          syncStatsBarUI();
+        }
+        renderMoreGrid();
+
+        if (!latest._livePending) break;
       }
-      throw new Error(data.detail || "Gagal render live");
-    }
-
-    latest.previews.result = `data:image/jpeg;base64,${data.preview_b64}`;
-    latest.activeTab = "result";
-
-    const chaosLabel = latest.chaosAuto ? "Auto" : `${Math.round(latest.chaos * 100)}%`;
-    const f = latest.filter;
-    const filterInfo =
-      f.paperFilter !== "none"
-        ? ` · ${FILTER_LABELS[f.paperFilter] || f.paperFilter}`
-        : hasCustomFilterActive(f)
-          ? " · Filter Kustom"
-          : "";
-    latest.stats = {
-      linesText: `Baris: ${data.lines_filled} / ${data.lines_detected}`,
-      confText: `${(data.paper_method || "cv").toUpperCase()} · ${Math.round(data.paper_confidence * 100)}%`,
-      styleText: `Style: ${state.styleNameById[data.style_used] || data.style_used} · ${data.ink_weight || latest.inkWeight} · Acak ${chaosLabel}${filterInfo}`,
-    };
-
-    if (state.activePageId === pageId) {
-      syncTabUI();
-      renderActivePreview();
-      syncStatsBarUI();
-    }
-    renderMoreGrid();
-  } catch (err) {
-    if (state.activePageId === pageId) {
-      showError(err.message);
-    }
-  } finally {
-    const p = getPageById(pageId);
-    if (p) {
-      p._liveInFlight = false;
-      if (p._livePending) {
+    } catch (err) {
+      if (state.activePageId === pageId) {
+        showError(err.message);
+      }
+    } finally {
+      const p = getPageById(pageId);
+      if (p && p._livePromise === runner) {
+        p._liveInFlight = false;
+        p._livePromise = null;
         p._livePending = false;
-        flushLiveRenderForPage(pageId);
-      } else if (state.activePageId === pageId) {
+        if (state.activePageId === pageId) {
+          setLiveSyncing(false);
+        }
+      } else if (!p && state.activePageId === pageId) {
         setLiveSyncing(false);
       }
-    } else {
-      setLiveSyncing(false);
     }
-  }
+  })();
+
+  page._livePromise = runner;
+  return runner;
 }
 
 // ── Filter Propagation (Per Page OR Apply for All) ───────────────────────────
@@ -1594,6 +1624,7 @@ async function downloadAsImage() {
         fd.append("chaos", String(p.chaos));
         appendFilterParamsFromObj(fd, p.filter);
         fd.append("paper_mode", p.mode);
+        fd.append("crop_paper", p.cropMode === "original" ? "false" : "true");
         fd.append("start_line", String(clampStartLine(p.startLine, p)));
         fd.append("formats", selected.join(","));
         fd.append("seed", getEffectiveSeedForPage(p));
@@ -1638,6 +1669,7 @@ async function downloadAsImage() {
             ink_weight: p.inkWeight,
             chaos: p.chaos,
             paper_mode: p.mode,
+            crop_paper: p.cropMode !== "original",
             start_line: clampStartLine(p.startLine, p),
             seed: getEffectiveSeedForPage(p),
             paper_filter: p.filter.paperFilter,
@@ -1829,6 +1861,21 @@ els.modeGroup.addEventListener("click", (e) => {
   syncStartLineControls();
   if (page.file) detectPaperForPage(page.id, true);
 });
+
+if (els.cropGroup) {
+  els.cropGroup.addEventListener("click", (e) => {
+    const btn = e.target.closest(".pill");
+    if (!btn) return;
+    const page = getActivePage();
+    const nextCrop = btn.dataset.crop === "original" ? "original" : "auto";
+    if (page.cropMode === nextCrop) return;
+    page.cropMode = nextCrop;
+    els.cropGroup.querySelectorAll(".pill").forEach((p) => {
+      p.classList.toggle("active", p.dataset.crop === nextCrop);
+    });
+    if (page.file) detectPaperForPage(page.id, true);
+  });
+}
 
 function applyValidatedStartLine(nextVal, triggerDetect = true) {
   const page = getActivePage();

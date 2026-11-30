@@ -45,7 +45,7 @@ _VALID_HEX_COLOR_RE = re.compile(r"^#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
 _CACHE_LOCK = threading.RLock()
 _PAPER_CACHE: OrderedDict[str, dict] = OrderedDict()
-_DISK_CACHE_DIR = Path(tempfile.gettempdir()) / "hw_paper_cache_v7"
+_DISK_CACHE_DIR = Path(tempfile.gettempdir()) / "hw_paper_cache_v9"
 _DISK_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -57,10 +57,11 @@ def has_cached_paper(paper_id: Optional[str]) -> bool:
     return _cache_get(paper_id) is not None if paper_id else False
 
 
-def _make_paper_id(image_bytes: bytes, paper_mode: str) -> str:
+def _make_paper_id(image_bytes: bytes, paper_mode: str, crop_paper: bool = True) -> str:
     h = hashlib.sha256()
     h.update(image_bytes)
     h.update(paper_mode.encode("utf-8"))
+    h.update(b":crop=1" if crop_paper else b":crop=0")
     return h.hexdigest()[:16]
 
 
@@ -246,13 +247,15 @@ def detect_only(
     image_bytes: bytes,
     paper_mode: str = "auto",
     start_line: Optional[int] = None,
+    crop_paper: bool = True,
 ) -> dict:
     """Deteksi kertas + garis, cache hasilnya (RAM + temp disk), dan return metadata + paper_id."""
-    paper_id = _make_paper_id(image_bytes, paper_mode)
+    crop_flag = bool(crop_paper)
+    paper_id = _make_paper_id(image_bytes, paper_mode, crop_paper=crop_flag)
     cached = _cache_get(paper_id)
 
     if cached is None:
-        paper_result: PaperDetectionResult = detect_paper(image_bytes)
+        paper_result: PaperDetectionResult = detect_paper(image_bytes, crop_paper=crop_flag)
         line_regions = detect_lines(paper_result.warped, mode=paper_mode)
         hd_warped, line_regions = _ensure_hd_paper(paper_result.warped, line_regions)
 
@@ -276,6 +279,7 @@ def detect_only(
         "paper_confidence": cached["paper_confidence"],
         "paper_method": cached["paper_method"],
         "paper_preview_b64": cached["paper_preview_b64"],
+        "crop_paper": crop_flag,
         "line_preview_b64": line_preview,
         "start_line": eff_start,
         "lines": [
@@ -442,6 +446,7 @@ def _render_fullres_page_image(
     filter_brightness: float = 0.0,
     filter_shadows: float = 0.0,
     filter_saturation: float = 0.0,
+    crop_paper: bool = True,
 ) -> dict:
     """Siapkan komposisi RGB resolusi penuh beserta metadata untuk satu halaman."""
     cached = _cache_get(paper_id) if paper_id else None
@@ -453,7 +458,12 @@ def _render_fullres_page_image(
                     f"paper_id '{paper_id}' tidak ada di cache. Silakan kirim ulang gambar."
                 )
             raise ValueError("Harus menyertakan file gambar atau paper_id yang valid.")
-        det = detect_only(image_bytes, paper_mode=paper_mode, start_line=start_line)
+        det = detect_only(
+            image_bytes,
+            paper_mode=paper_mode,
+            start_line=start_line,
+            crop_paper=bool(crop_paper),
+        )
         cached = _cache_get(det["paper_id"])
 
     warped = cached["warped"]
@@ -531,6 +541,7 @@ def run(
     filter_shadows: float = 0.0,
     filter_saturation: float = 0.0,
     watermark: bool = False,
+    crop_paper: bool = True,
     progress_cb: Optional[Callable[[dict], None]] = None,
 ) -> dict:
     """Export hasil full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
@@ -552,6 +563,7 @@ def run(
         filter_brightness=filter_brightness,
         filter_shadows=filter_shadows,
         filter_saturation=filter_saturation,
+        crop_paper=bool(crop_paper),
     )
     cached = page_data["cached"]
     line_regions = page_data["line_regions"]
@@ -629,6 +641,14 @@ def run_batch(
         except (TypeError, ValueError) as e:
             raise ValueError(f"Baris mulai halaman ke-{idx + 1} harus berupa bilangan bulat.") from e
 
+        raw_crop = cfg.get("crop_paper", True)
+        if isinstance(raw_crop, bool):
+            crop_val = raw_crop
+        elif isinstance(raw_crop, str):
+            crop_val = raw_crop.strip().lower() not in ("false", "0", "no", "off")
+        else:
+            crop_val = bool(raw_crop)
+
         page_data = _render_fullres_page_image(
             image_bytes=files_map.get(idx),
             text=str(cfg.get("text") or "")[:MAX_TEXT_CHARS],
@@ -646,6 +666,7 @@ def run_batch(
             filter_brightness=float(cfg.get("filter_brightness", 0.0)),
             filter_shadows=float(cfg.get("filter_shadows", 0.0)),
             filter_saturation=float(cfg.get("filter_saturation", 0.0)),
+            crop_paper=crop_val,
         )
         rgb_img = _build_composited_image(
             page_data["filtered_warped"],

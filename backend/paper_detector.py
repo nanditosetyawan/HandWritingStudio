@@ -62,15 +62,36 @@ def _get_uvdoc():
     return _UVDOC_MODEL
 
 
-def _try_uvdoc(img_bgr: np.ndarray) -> Optional[np.ndarray]:
+def _is_fullframe_paper_edges(img_bgr: np.ndarray) -> bool:
+    """Cek apakah keempat tepi bingkai sudah terisi penuh bidang kertas (foto lurus pas)."""
+    h, w = img_bgr.shape[:2]
+    s = min(240.0 / max(h, w), 1.0)
+    small = cv2.resize(
+        img_bgr,
+        (max(16, int(round(w * s))), max(16, int(round(h * s)))),
+        interpolation=cv2.INTER_AREA,
+    )
+    sh, sw = small.shape[:2]
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    mask = ((hsv[:, :, 2] >= 75) & (hsv[:, :, 1] <= 95)).astype(np.float32)
+    b = max(int(min(sh, sw) * 0.03), 3)
+    top_r = float(mask[:b, :].mean())
+    bot_r = float(mask[-b:, :].mean())
+    left_r = float(mask[:, :b].mean())
+    right_r = float(mask[:, -b:].mean())
+    tot_r = float(mask.mean())
+    return tot_r >= 0.90 and min(top_r, bot_r, left_r, right_r) >= 0.82
+
+
+def _try_uvdoc_smart(img_bgr: np.ndarray) -> tuple[Optional[np.ndarray], str]:
     """
-    Luruskan gambar HD memakai model ONNX UVDoc untuk memprediksi grid
-    deformasi (45x31), lalu unwarp langsung dengan cv2.INTER_LANCZOS4
-    (bukan bilinear_unwarping) agar tekstur & garis kertas HD tetap tajam.
+    Luruskan gambar HD memakai model ONNX UVDoc. Jika seluruh tepi foto sudah
+    terisi kertas lurus/datar (tanpa lengkungan/kemiringan berarti), lewati
+    warp agar kertas lurus pas tidak terpotong atau ter-zoom paksa.
     """
     unwarp = _get_uvdoc()
     if unwarp is None:
-        return None
+        return None, "failed"
     try:
         from PIL import Image as PILImage
 
@@ -91,6 +112,13 @@ def _try_uvdoc(img_bgr: np.ndarray) -> Optional[np.ndarray]:
         # Upsample grid 45x31 memakai koordinat align_corners=True persis seperti PyTorch grid_sample
         gx_small = points[0, 0].astype(np.float32)
         gy_small = points[0, 1].astype(np.float32)
+
+        if _is_fullframe_paper_edges(img_bgr) and gx_small.shape[0] > 10 and gx_small.shape[1] > 10:
+            row_bend = float(np.ptp(gy_small[4:-4, 4:-4], axis=1).mean())
+            col_bend = float(np.ptp(gx_small[4:-4, 4:-4], axis=0).mean())
+            if row_bend < 0.06 and col_bend < 0.08:
+                return img_bgr.copy(), "fullframe"
+
         gh, gw = gx_small.shape
         ux, uy = np.meshgrid(
             np.linspace(0.0, gw - 1, w, dtype=np.float32),
@@ -101,16 +129,22 @@ def _try_uvdoc(img_bgr: np.ndarray) -> Optional[np.ndarray]:
 
         map_x = (gx + 1.0) * 0.5 * (w - 1)
         map_y = (gy + 1.0) * 0.5 * (h - 1)
-        return cv2.remap(
+        warped = cv2.remap(
             img_bgr,
             map_x,
             map_y,
             interpolation=cv2.INTER_LANCZOS4,
             borderMode=cv2.BORDER_REPLICATE,
         )
+        return warped, "uvdoc"
     except Exception as e:
         logger.warning("UVDoc inference gagal, fallback ke OpenCV: %s", e)
-        return None
+        return None, "failed"
+
+
+def _try_uvdoc(img_bgr: np.ndarray) -> Optional[np.ndarray]:
+    warped, _ = _try_uvdoc_smart(img_bgr)
+    return warped
 
 
 # ─── OpenCV Fallback ─────────────────────────────────────────────────────────
@@ -301,7 +335,11 @@ def _guard_image_header(image_bytes: bytes) -> None:
         PILImage.MAX_IMAGE_PIXELS = prev_limit
 
 
-def detect_paper(image_bytes: bytes, use_uvdoc: bool = True) -> PaperDetectionResult:
+def detect_paper(
+    image_bytes: bytes,
+    use_uvdoc: bool = True,
+    crop_paper: bool = True,
+) -> PaperDetectionResult:
     """Deteksi & luruskan kertas dari bytes gambar dengan menjaga ketajaman HD (hingga 2600px)."""
     _guard_image_header(image_bytes)
     nparr = np.frombuffer(image_bytes, np.uint8)
@@ -318,18 +356,31 @@ def detect_paper(image_bytes: bytes, use_uvdoc: bool = True) -> PaperDetectionRe
             interpolation=cv2.INTER_AREA,
         )
 
+    if not crop_paper:
+        warped = img.copy()
+        _validate_is_paper(warped, "fullframe")
+        preview = _annotate(warped, None, 1.0, "fullframe")
+        return PaperDetectionResult(
+            warped=warped,
+            original=img,
+            corners=None,
+            confidence=1.0,
+            preview_b64=preview,
+            method="fullframe",
+        )
+
     if use_uvdoc:
-        warped_bgr = _try_uvdoc(img)
+        warped_bgr, uv_method = _try_uvdoc_smart(img)
         if warped_bgr is not None:
-            _validate_is_paper(warped_bgr, "uvdoc")
-            preview = _annotate(warped_bgr, None, 1.0, "uvdoc")
+            _validate_is_paper(warped_bgr, uv_method)
+            preview = _annotate(warped_bgr, None, 1.0, uv_method)
             return PaperDetectionResult(
                 warped=warped_bgr,
                 original=img,
                 corners=None,
                 confidence=1.0,
                 preview_b64=preview,
-                method="uvdoc",
+                method=uv_method,
             )
 
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)

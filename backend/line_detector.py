@@ -181,15 +181,82 @@ def _fill_internal_gaps(peaks: List[int], pitch: int) -> List[int]:
 
 # ─── Tahap 3: Page Margin Detection ──────────────────────────────────────────
 
+def _estimate_paper_box(bgr: np.ndarray) -> Tuple[int, int, int, int, np.ndarray]:
+    """
+    Estimasi kotak bidang kertas bersih (px0, py0, px1, py1) dalam koordinat `bgr`
+    berdasarkan median kecerahan & saturasi area tengah kertas.
+    Jika foto sudah full-frame kertas, kembalikan (0, 0, w, h).
+    """
+    h, w = bgr.shape[:2]
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    ch0, ch1 = int(h * 0.25), max(int(h * 0.75), int(h * 0.25) + 1)
+    cw0, cw1 = int(w * 0.25), max(int(w * 0.75), int(w * 0.25) + 1)
+    med_v = float(np.median(hsv[ch0:ch1, cw0:cw1, 2]))
+    med_s = float(np.median(hsv[ch0:ch1, cw0:cw1, 1]))
+
+    v_lo = max(65.0, med_v * 0.52)
+    s_hi = min(110.0, max(55.0, med_s + 45.0))
+    mask = ((hsv[:, :, 2] >= v_lo) & (hsv[:, :, 1] <= s_hi)).astype(np.uint8)
+
+    r0, r1 = int(h * 0.15), max(int(h * 0.85), int(h * 0.15) + 1)
+    col_cov = mask[r0:r1, :].mean(axis=0)
+    xs = np.where(col_cov >= 0.55)[0]
+    if len(xs) >= max(int(w * 0.35), 20):
+        px0, px1 = int(xs[0]), int(xs[-1]) + 1
+    else:
+        px0, px1 = 0, w
+
+    c0 = max(px0, cw0)
+    c1 = min(px1, cw1)
+    if c1 <= c0:
+        c0, c1 = cw0, cw1
+    row_cov = mask[:, c0:c1].mean(axis=1)
+    ys = np.where(row_cov >= 0.65)[0]
+    if len(ys) >= max(int(h * 0.35), 20):
+        py0, py1 = int(ys[0]), int(ys[-1]) + 1
+    else:
+        py0, py1 = 0, h
+
+    return px0, py0, px1, py1, mask
+
+
 def _detect_page_bounds(
     gray: np.ndarray,
     ridge_map: np.ndarray,
     line_ys: List[int],
     pitch: int,
+    paper_box: Optional[Tuple[int, int, int, int]] = None,
+    paper_mask: Optional[np.ndarray] = None,
 ) -> Tuple[int, int]:
     img_h, img_w = gray.shape
-    default_x0 = int(img_w * 0.06)
-    default_x1 = int(img_w * 0.95)
+    px0, _, px1, _ = paper_box if paper_box is not None else (0, 0, img_w, img_h)
+
+    if paper_mask is not None and line_ys:
+        ry0 = max(0, line_ys[0])
+        ry1 = min(img_h, line_ys[-1] + 1)
+        left_edges = []
+        right_edges = []
+        step_r = max((ry1 - ry0) // 24, 1)
+        for ry in range(ry0, ry1, step_r):
+            cols = np.where(paper_mask[ry] > 0)[0]
+            if len(cols) >= max(int(img_w * 0.35), 20):
+                left_edges.append(int(cols[0]))
+                right_edges.append(int(cols[-1]) + 1)
+        if left_edges:
+            px0 = max(px0, int(round(float(np.percentile(left_edges, 88)))))
+            px1 = min(px1, int(round(float(np.percentile(right_edges, 12)))))
+
+    paper_w = max(px1 - px0, 20)
+    pad_l = max(int(paper_w * 0.045), 10)
+    pad_r = max(int(paper_w * 0.045), 10)
+    safe_x0 = px0 + pad_l
+    safe_x1 = px1 - pad_r
+    if safe_x1 <= safe_x0 + 20:
+        safe_x0 = int(img_w * 0.06)
+        safe_x1 = int(img_w * 0.95)
+
+    default_x0 = safe_x0
+    default_x1 = safe_x1
 
     if not line_ys:
         return default_x0, default_x1
@@ -200,38 +267,38 @@ def _detect_page_bounds(
 
     col_energy = np.mean(ridge_map[y_top:y_bot, :], axis=0)
     col_smooth = np.convolve(col_energy, np.ones(15) / 15.0, mode="same")
-    peak_energy = float(np.percentile(col_smooth[int(img_w * 0.20):int(img_w * 0.80)], 75))
+    c_mid0 = px0 + int(paper_w * 0.20)
+    c_mid1 = max(c_mid0 + 1, px0 + int(paper_w * 0.80))
+    peak_energy = float(np.percentile(col_smooth[c_mid0:c_mid1], 75))
 
     if peak_energy < 0.15:
         return default_x0, default_x1
 
     active_thresh = peak_energy * 0.22
 
-    # Batas kanan
+    # Batas kanan (terkunci aman di dalam bidang kertas dengan padding)
     x_end = default_x1
-    mid_x = img_w // 2
-    for x in range(img_w - 4, mid_x, -1):
+    mid_x = (px0 + px1) // 2
+    for x in range(safe_x1, mid_x, -1):
         if col_smooth[x] >= active_thresh:
-            x_end = min(x, int(img_w * 0.97))
+            x_end = min(x, safe_x1)
             break
 
-    # Batas kiri (deteksi celah lipatan jilid atau akhir halaman kiri)
+    # Batas kiri (deteksi celah lipatan jilid atau akhir halaman kiri, minimal safe_x0)
     x_start = default_x0
     low_streak = 0
-    for x in range(mid_x, 3, -1):
+    for x in range(mid_x, max(safe_x0 - 1, 2), -1):
         if col_smooth[x] < active_thresh:
             low_streak += 1
             if low_streak >= 6:
-                x_start = x + low_streak
+                x_start = max(x + low_streak, safe_x0)
                 break
         else:
             low_streak = 0
-    else:
-        x_start = max(int(img_w * 0.04), 8)
 
-    # Deteksi garis margin vertikal (merah/biru) jika ada di 5–28% kiri
-    m_start = max(x_start + 5, int(img_w * 0.05))
-    m_end = min(x_start + int(img_w * 0.22), int(img_w * 0.32))
+    # Deteksi garis margin vertikal (merah/biru) jika ada di 5–28% kiri area kertas
+    m_start = max(x_start + 5, px0 + int(paper_w * 0.05))
+    m_end = min(x_start + int(paper_w * 0.22), px0 + int(paper_w * 0.32))
     if m_end > m_start:
         bh_v = cv2.morphologyEx(
             gray,
@@ -242,10 +309,10 @@ def _detect_page_bounds(
         seg = col_vert[m_start:m_end]
         if len(seg) > 0:
             best_idx = int(np.argmax(seg))
-            if seg[best_idx] > max(float(np.median(col_vert)) * 3.2, 6.0):
+            if seg[best_idx] > max(float(np.median(col_vert[px0:px1])) * 3.2, 6.0):
                 x_start = m_start + best_idx + 6
 
-    if x_end - x_start < img_w * 0.30:
+    if x_end - x_start < paper_w * 0.35:
         return default_x0, default_x1
 
     return int(x_start), int(x_end)
@@ -449,21 +516,25 @@ def _track_all_lines_dp(
         )
         pass1_paths.append(p1)
 
-    # ── Consensus Page Wave dY(x) ──────────────────────────────────────────
-    if len(pass1_paths) >= 3:
-        shifts = np.vstack([p - np.median(p) for p in pass1_paths])
-        consensus_wave = np.median(shifts, axis=0)
-        consensus_wave = _gaussian_smooth_1d(consensus_wave, sigma=1.8)
-    else:
-        consensus_wave = np.zeros(n_cols, dtype=np.float64)
+    # ── Local Rolling-Band Consensus Wave dY(x) ───────────────────────────
+    # Gunakan konsensus lokal ±5 baris tetangga agar kemiringan perspektif (keystone)
+    # pada foto uncropped (atas miring ke bawah, bawah miring ke atas) ikut terlacak presisi!
+    has_shifts = len(pass1_paths) >= 3
+    shifts = np.vstack([p - np.median(p) for p in pass1_paths]) if has_shifts else None
 
-    # ── Pass 2: Koridor ketat dipandu gelombang konsensus ──────────────────
+    # ── Pass 2: Koridor ketat dipandu gelombang konsensus lokal ────────────
     corridor2 = max(int(pitch * 0.40), 5)
     curves: List[List[Tuple[int, float]]] = []
 
     for idx, (y_ref, p1) in enumerate(zip(line_ys, pass1_paths)):
         base_y = float(np.median(p1))
-        expected = base_y + consensus_wave
+        if has_shifts:
+            lo_i = max(0, idx - 5)
+            hi_i = min(len(pass1_paths), idx + 6)
+            local_wave = _gaussian_smooth_1d(np.median(shifts[lo_i:hi_i], axis=0), sigma=1.8)
+        else:
+            local_wave = np.zeros(n_cols, dtype=np.float64)
+        expected = base_y + local_wave
         best_mid_c = n_cols // 2
         best_mid_y = int(np.clip(round(expected[best_mid_c]), 0, img_h - 1))
 
@@ -517,21 +588,45 @@ def detect_lines(
         work_img = warped_img
 
     gray = cv2.cvtColor(work_img, cv2.COLOR_BGR2GRAY)
+    px0, py0, px1, py1, paper_mask = _estimate_paper_box(work_img)
 
     if mode == "blank":
-        pitch = max(int(img_h * 0.055), 22)
-        top = int(img_h * 0.08)
-        bottom = int(img_h * 0.94)
+        inv = 1.0 / det_scale
+        bx0 = int(round(px0 * inv))
+        by0 = int(round(py0 * inv))
+        bx1 = int(round(px1 * inv))
+        by1 = int(round(py1 * inv))
+        bw = max(bx1 - bx0, 40)
+        bh = max(by1 - by0, 40)
+        pitch = max(int(bh * 0.055), 22)
+        top = by0 + int(bh * 0.08)
+        bottom = by0 + int(bh * 0.94)
         line_ys = list(range(top + pitch, bottom, pitch))
-        x_start, x_end = int(img_w * 0.08), int(img_w * 0.93)
+        x_start, x_end = bx0 + int(bw * 0.065), bx1 - int(bw * 0.065)
         curves = [[(x_start, float(y)), (x_end, float(y))] for y in line_ys]
         return _build_regions(line_ys, curves, pitch, x_start, x_end, 0.50)
 
     ridge_map = _extract_ridge_map(gray)
 
-    # Gunakan 6 strip di area tengah (25%..75%) lalu ambil median/mean strip
-    # sehingga gelombang miring tetap menghasilkan puncak tajam
-    rx0, rx1 = int(det_w * 0.25), int(det_w * 0.75)
+    # Redam artefak tepi batas background-kertas (bedsheet/meja/lantai) sebelum deteksi puncak baris
+    in_y0 = py0 + (max(int(det_h * 0.012), 5) if py0 > 4 else 0)
+    in_y1 = py1 - (max(int(det_h * 0.012), 5) if py1 < det_h - 4 else 0)
+    in_x0 = px0 + (max(int(det_w * 0.012), 5) if px0 > 4 else 0)
+    in_x1 = px1 - (max(int(det_w * 0.012), 5) if px1 < det_w - 4 else 0)
+    if in_y0 > 0:
+        ridge_map[:in_y0, :] = 0.0
+    if in_y1 < det_h:
+        ridge_map[in_y1:, :] = 0.0
+    if in_x0 > 0:
+        ridge_map[:, :in_x0] = 0.0
+    if in_x1 < det_w:
+        ridge_map[:, in_x1:] = 0.0
+
+    # Gunakan 6 strip di area tengah bidang kertas (25%..75% lebar kertas)
+    # sehingga gelombang miring tetap menghasilkan puncak tajam bebas background
+    pw_det = max(in_x1 - in_x0, 24)
+    rx0 = in_x0 + int(pw_det * 0.25)
+    rx1 = in_x0 + int(pw_det * 0.75)
     n_mid = 6
     sw = max((rx1 - rx0) // n_mid, 8)
     strip_projs = [np.mean(ridge_map[:, rx0 + i * sw:rx0 + (i + 1) * sw], axis=1) for i in range(n_mid)]
@@ -554,16 +649,36 @@ def detect_lines(
         if len(valid_gaps) >= 3:
             pitch = max(int(round(np.median(valid_gaps))), 8)
 
+    # Buang outlier terisolasi di ujung atas/bawah (mis. bayangan/tepi sisa kertas)
+    while len(peaks) >= 4 and (peaks[1] - peaks[0]) > pitch * 2.0:
+        peaks = peaks[1:]
+    while len(peaks) >= 4 and (peaks[-1] - peaks[-2]) > pitch * 2.0:
+        peaks = peaks[:-1]
+
     line_ys = _fill_internal_gaps(peaks, pitch)
 
     if len(line_ys) < 2:
-        pitch_hd = max(int(img_h * 0.055), 22)
-        line_ys_hd = list(range(int(img_h * 0.08) + pitch_hd, int(img_h * 0.94), pitch_hd))
-        x_start, x_end = int(img_w * 0.08), int(img_w * 0.93)
+        inv = 1.0 / det_scale
+        bx0 = int(round(px0 * inv))
+        by0 = int(round(py0 * inv))
+        bx1 = int(round(px1 * inv))
+        by1 = int(round(py1 * inv))
+        bw = max(bx1 - bx0, 40)
+        bh = max(by1 - by0, 40)
+        pitch_hd = max(int(bh * 0.055), 22)
+        line_ys_hd = list(range(by0 + int(bh * 0.08) + pitch_hd, by0 + int(bh * 0.94), pitch_hd))
+        x_start, x_end = bx0 + int(bw * 0.065), bx1 - int(bw * 0.065)
         curves = [[(x_start, float(y)), (x_end, float(y))] for y in line_ys_hd]
         return _build_regions(line_ys_hd, curves, pitch_hd, x_start, x_end, 0.45)
 
-    x_start, x_end = _detect_page_bounds(gray, ridge_map, line_ys, pitch)
+    x_start, x_end = _detect_page_bounds(
+        gray,
+        ridge_map,
+        line_ys,
+        pitch,
+        paper_box=(px0, py0, px1, py1),
+        paper_mask=paper_mask,
+    )
     curves = _track_all_lines_dp(ridge_map, line_ys, pitch, x_start, x_end)
 
     inv = 1.0 / det_scale

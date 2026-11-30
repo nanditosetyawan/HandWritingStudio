@@ -174,10 +174,12 @@ async def detect_paper_endpoint(
     file: UploadFile = File(..., description="Foto kertas (JPG/PNG)"),
     mode: str = Form("auto", description="Jenis kertas: auto | ruled | blank"),
     start_line: Optional[int] = Form(None, description="Baris pertama yang ditulis (1-based, default 2)"),
+    crop_paper: str = Form("true", description="Auto crop/luruskan tepi kertas (false = gunakan foto asli tanpa crop/zoom)"),
 ):
     if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(400, "File harus berupa gambar (JPG/PNG).")
 
+    crop_on = _parse_bool_flag(crop_paper, True)
     image_bytes = await _read_bounded_upload(file)
     if len(image_bytes) == 0:
         raise HTTPException(400, "File gambar kosong.")
@@ -188,6 +190,7 @@ async def detect_paper_endpoint(
             image_bytes,
             paper_mode=mode,
             start_line=start_line,
+            crop_paper=crop_on,
         )
         return JSONResponse(content=result)
     except NotAPaperError as e:
@@ -316,8 +319,10 @@ async def _prepare_single_kwargs(
     filter_shadows: float,
     filter_saturation: float,
     watermark: str,
+    crop_paper: str = "true",
 ) -> dict:
     watermark_on = _parse_bool_flag(watermark, False)
+    crop_on = _parse_bool_flag(crop_paper, True)
     if ink_weight not in ("thin", "normal", "bold"):
         raise HTTPException(400, "ink_weight harus 'thin', 'normal', atau 'bold'.")
     if paper_filter not in pipeline.VALID_FILTERS:
@@ -369,6 +374,7 @@ async def _prepare_single_kwargs(
         "filter_shadows": pipeline._safe_unit(filter_shadows, -1.0, 1.0, 0.0),
         "filter_saturation": pipeline._safe_unit(filter_saturation, -1.0, 1.0, 0.0),
         "watermark": watermark_on,
+        "crop_paper": crop_on,
     }
 
 
@@ -511,6 +517,7 @@ async def render_handwriting(
     filter_shadows: float = Form(0.0),
     filter_saturation: float = Form(0.0),
     watermark: str = Form("false"),
+    crop_paper: str = Form("true"),
 ):
     """Export full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
     kwargs = await _prepare_single_kwargs(
@@ -533,6 +540,7 @@ async def render_handwriting(
         filter_shadows=filter_shadows,
         filter_saturation=filter_saturation,
         watermark=watermark,
+        crop_paper=crop_paper,
     )
 
     try:
@@ -573,6 +581,7 @@ async def render_handwriting_stream(
     filter_shadows: float = Form(0.0),
     filter_saturation: float = Form(0.0),
     watermark: str = Form("false"),
+    crop_paper: str = Form("true"),
 ):
     """Export tunggal dengan stream progres NDJSON realtime."""
     kwargs = await _prepare_single_kwargs(
@@ -595,6 +604,7 @@ async def render_handwriting_stream(
         filter_shadows=filter_shadows,
         filter_saturation=filter_saturation,
         watermark=watermark,
+        crop_paper=crop_paper,
     )
     return _stream_ndjson_export(
         lambda cb: _format_single_result(pipeline.run(progress_cb=cb, **kwargs))
