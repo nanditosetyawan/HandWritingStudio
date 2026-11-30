@@ -144,20 +144,10 @@ Aplikasi siap digunakan.
 
 ---
 
-## Contoh Hasil
-
-<p align="center">
-  <img src="docs/demo-output.png" alt="Contoh output tulisan tangan" width="480" />
-</p>
-
-<br />
-
----
-
 ## Watermark
 
 <p align="center">
-  <img src="docs/watermark-toggle.png" alt="Panel pengaturan watermark" width="360" />
+  <img src="docs/tutor.gif" alt="Tutorial cara membuka dan mengatur watermark" width="860" />
 </p>
 
 Aplikasi memiliki fitur watermark **tersembunyi** — teks `MADE BY GITHUB @nanditosetyawan` yang tersebar di seluruh halaman dengan rotasi 45°.
@@ -173,15 +163,6 @@ Watermark **aktif secara default** setiap kali halaman dibuka atau di-reload. No
 
 <br />
 
----
-
-## Loading Screen
-
-<p align="center">
-  <img src="docs/demo-loading.png" alt="Loading screen HandWriting Studio" width="400" />
-</p>
-
-<br />
 
 ---
 
