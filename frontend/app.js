@@ -2244,6 +2244,7 @@ function openTextEditorModal() {
 
   els.textEditorModal.classList.remove("is-closing", "hidden");
   requestAnimationFrame(() => {
+    if (textEditorWindow) textEditorWindow.clamp();
     els.textEditorTextarea.focus();
     try {
       els.textEditorTextarea.setSelectionRange(selStart, selEnd);
@@ -2741,6 +2742,7 @@ function openTableBuilderModal(source = "inline") {
 
   els.tableBuilderModal.classList.remove("hidden");
   requestAnimationFrame(() => {
+    if (tableBuilderWindow) tableBuilderWindow.clamp();
     if (els.tablePasteInput) els.tablePasteInput.focus();
   });
 }
@@ -2789,7 +2791,8 @@ if (els.btnCancelTableModal) {
 }
 if (els.tableBuilderModal) {
   els.tableBuilderModal.addEventListener("click", (e) => {
-    if (e.target === els.tableBuilderModal) closeTableBuilderModal();
+    const justInteracted = Date.now() - Number(els.tableBuilderModal.dataset.winDragEndAt || 0) < 220;
+    if (!justInteracted && e.target === els.tableBuilderModal) closeTableBuilderModal();
   });
 }
 
@@ -2886,7 +2889,8 @@ if (els.btnDoneTextEditor) {
 }
 if (els.textEditorModal) {
   els.textEditorModal.addEventListener("click", (e) => {
-    if (e.target === els.textEditorModal) closeTextEditorModal();
+    const justInteracted = Date.now() - Number(els.textEditorModal.dataset.winDragEndAt || 0) < 220;
+    if (!justInteracted && e.target === els.textEditorModal) closeTextEditorModal();
   });
 }
 if (els.btnClearTextEditor) {
@@ -3338,6 +3342,215 @@ if (els.moreFontsTitlebar && els.moreFontsCard) {
     }
   });
 }
+
+// ── Jendela Pop-Up Draggable & Resizable (Editor Teks + Susun Tabel) ──────
+
+function setupWindowDragAndResize(modalEl, { minWidth = 380, minHeight = 280 } = {}) {
+  if (!modalEl) return null;
+  const card = modalEl.querySelector(".modal-card");
+  const header = card ? card.querySelector(".modal-header") : null;
+  if (!card || !header) return null;
+
+  card.classList.add("win-window-card");
+  header.classList.add("win-window-header");
+
+  const CURSOR_MAP = {
+    nw: "nwse-resize",
+    se: "nwse-resize",
+    ne: "nesw-resize",
+    sw: "nesw-resize",
+    n: "ns-resize",
+    s: "ns-resize",
+    e: "ew-resize",
+    w: "ew-resize",
+  };
+
+  function detectResizeDirs(e) {
+    const grip = e.target && e.target.closest ? e.target.closest(".win-resize-grip") : null;
+    if (grip) return "se";
+    const rect = card.getBoundingClientRect();
+    const outTol = 8;
+    if (
+      e.clientX < rect.left - outTol ||
+      e.clientX > rect.right + outTol ||
+      e.clientY < rect.top - outTol ||
+      e.clientY > rect.bottom + outTol
+    ) {
+      return "";
+    }
+    if (e.clientX >= rect.right - 20 && e.clientY >= rect.bottom - 20) return "se";
+    const edge = 8;
+    const nearN = e.clientY <= rect.top + edge;
+    const nearS = e.clientY >= rect.bottom - edge;
+    const nearW = e.clientX <= rect.left + edge;
+    const nearE = e.clientX >= rect.right - edge;
+    return (nearN ? "n" : nearS ? "s" : "") + (nearW ? "w" : nearE ? "e" : "");
+  }
+
+  function promoteToFloating() {
+    if (card.classList.contains("is-window-managed")) return;
+    card.classList.add("is-window-settled");
+    const rect = card.getBoundingClientRect();
+    card.style.left = `${Math.round(rect.left)}px`;
+    card.style.top = `${Math.round(rect.top)}px`;
+    card.style.width = `${Math.round(rect.width)}px`;
+    card.style.height = `${Math.round(rect.height)}px`;
+    card.classList.add("is-window-managed");
+  }
+
+  function clampToViewport() {
+    if (!card.classList.contains("is-window-managed") || modalEl.classList.contains("hidden")) return;
+    const pad = 8;
+    const maxAvailW = Math.max(220, window.innerWidth - pad * 2);
+    const maxAvailH = Math.max(200, window.innerHeight - pad * 2);
+    const effMinW = Math.min(minWidth, maxAvailW);
+    const effMinH = Math.min(minHeight, maxAvailH);
+    const rect = card.getBoundingClientRect();
+    const nextW = Math.min(Math.max(effMinW, rect.width), maxAvailW);
+    const nextH = Math.min(Math.max(effMinH, rect.height), maxAvailH);
+    const nextX = Math.min(Math.max(pad, rect.left), Math.max(pad, window.innerWidth - nextW - pad));
+    const nextY = Math.min(Math.max(pad, rect.top), Math.max(pad, window.innerHeight - nextH - pad));
+    card.style.width = `${Math.round(nextW)}px`;
+    card.style.height = `${Math.round(nextH)}px`;
+    card.style.left = `${Math.round(nextX)}px`;
+    card.style.top = `${Math.round(nextY)}px`;
+  }
+
+  let dragState = null;
+  let resizeState = null;
+
+  modalEl.addEventListener("pointerdown", (e) => {
+    if (modalEl.classList.contains("hidden")) return;
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    const dirs = detectResizeDirs(e);
+    if (dirs) {
+      promoteToFloating();
+      const rect = card.getBoundingClientRect();
+      resizeState = {
+        pointerId: e.pointerId,
+        dirs,
+        startX: e.clientX,
+        startY: e.clientY,
+        originLeft: rect.left,
+        originTop: rect.top,
+        originRight: rect.right,
+        originBottom: rect.bottom,
+        originW: rect.width,
+        originH: rect.height,
+      };
+      card.classList.add("is-window-interacting");
+      try {
+        modalEl.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      e.preventDefault();
+      return;
+    }
+
+    if (!header.contains(e.target)) return;
+    if (e.target.closest("button, a, input, textarea, select, label")) return;
+
+    promoteToFloating();
+    const rect = card.getBoundingClientRect();
+    dragState = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originLeft: rect.left,
+      originTop: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+    card.classList.add("is-window-interacting", "is-window-dragging");
+    try {
+      modalEl.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    e.preventDefault();
+  });
+
+  modalEl.addEventListener("pointermove", (e) => {
+    if (modalEl.classList.contains("hidden")) return;
+    if (resizeState && e.pointerId === resizeState.pointerId) {
+      const pad = 8;
+      const effMinW = Math.min(minWidth, window.innerWidth - pad * 2);
+      const effMinH = Math.min(minHeight, window.innerHeight - pad * 2);
+      const dx = e.clientX - resizeState.startX;
+      const dy = e.clientY - resizeState.startY;
+      const dirs = resizeState.dirs;
+
+      let left = resizeState.originLeft;
+      let top = resizeState.originTop;
+      let w = resizeState.originW;
+      let h = resizeState.originH;
+
+      if (dirs.includes("e")) {
+        w = Math.min(Math.max(effMinW, resizeState.originW + dx), window.innerWidth - left - pad);
+      } else if (dirs.includes("w")) {
+        const nextL = Math.min(Math.max(pad, resizeState.originLeft + dx), resizeState.originRight - effMinW);
+        left = nextL;
+        w = resizeState.originRight - nextL;
+      }
+
+      if (dirs.includes("s")) {
+        h = Math.min(Math.max(effMinH, resizeState.originH + dy), window.innerHeight - top - pad);
+      } else if (dirs.includes("n")) {
+        const nextT = Math.min(Math.max(pad, resizeState.originTop + dy), resizeState.originBottom - effMinH);
+        top = nextT;
+        h = resizeState.originBottom - nextT;
+      }
+
+      card.style.left = `${Math.round(left)}px`;
+      card.style.top = `${Math.round(top)}px`;
+      card.style.width = `${Math.round(w)}px`;
+      card.style.height = `${Math.round(h)}px`;
+      return;
+    }
+
+    if (dragState && e.pointerId === dragState.pointerId) {
+      const pad = 8;
+      const maxX = Math.max(pad, window.innerWidth - dragState.width - pad);
+      const maxY = Math.max(pad, window.innerHeight - dragState.height - pad);
+      const nextX = Math.min(Math.max(pad, dragState.originLeft + (e.clientX - dragState.startX)), maxX);
+      const nextY = Math.min(Math.max(pad, dragState.originTop + (e.clientY - dragState.startY)), maxY);
+      card.style.left = `${Math.round(nextX)}px`;
+      card.style.top = `${Math.round(nextY)}px`;
+      return;
+    }
+
+    const hoverDirs = detectResizeDirs(e);
+    const cur = CURSOR_MAP[hoverDirs] || "";
+    card.style.cursor = cur;
+    modalEl.style.cursor = cur;
+  });
+
+  const endInteraction = (e) => {
+    const activeDrag = dragState && e.pointerId === dragState.pointerId;
+    const activeResize = resizeState && e.pointerId === resizeState.pointerId;
+    if (!activeDrag && !activeResize) return;
+    dragState = null;
+    resizeState = null;
+    card.classList.remove("is-window-interacting", "is-window-dragging");
+    card.style.cursor = "";
+    modalEl.style.cursor = "";
+    modalEl.dataset.winDragEndAt = String(Date.now());
+    try {
+      modalEl.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  modalEl.addEventListener("pointerup", endInteraction);
+  modalEl.addEventListener("pointercancel", endInteraction);
+  window.addEventListener("resize", clampToViewport);
+  return { clamp: clampToViewport };
+}
+
+const textEditorWindow = setupWindowDragAndResize(els.textEditorModal, { minWidth: 380, minHeight: 280 });
+const tableBuilderWindow = setupWindowDragAndResize(els.tableBuilderModal, { minWidth: 440, minHeight: 340 });
 
 // ── Modal Hidden Watermark (Trigger via Icon HW di Header) ─────────────────
 

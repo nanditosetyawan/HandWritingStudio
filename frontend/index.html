@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=30" />
+  <link rel="stylesheet" href="/static/style.css?v=36" />
 </head>
 <body>
   <!-- Splash Loading Screen (Monochrome White & Black) -->
@@ -1089,7 +1089,7 @@
         <div>
           <span class="modal-kicker">EDITOR TEKS</span>
           <h2 id="text-editor-title">Tulis dengan Leluasa</h2>
-          <p class="text-editor-sub">Pratinjau kertas otomatis diperbarui saat Anda mengetik · <kbd class="inline-kbd">Ctrl</kbd>+<kbd class="inline-kbd">Enter</kbd> selesai</p>
+          <p class="text-editor-sub">Pratinjau kertas otomatis diperbarui saat Anda mengetik · <kbd class="inline-kbd kbd-anim kbd-ctrl">Ctrl</kbd>+<kbd class="inline-kbd kbd-anim kbd-enter">Enter</kbd> selesai</p>
         </div>
         <button type="button" id="btn-close-text-editor" class="modal-close" title="Perkecil kembali (Esc)" aria-label="Tutup editor teks">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
@@ -1129,6 +1129,7 @@
           <button type="button" id="btn-done-text-editor" class="btn-primary modal-cta">Selesai</button>
         </div>
       </div>
+      <span class="win-resize-grip" aria-hidden="true"></span>
     </div>
   </div>
 
@@ -1137,9 +1138,8 @@
     <div class="modal-card table-builder-card">
       <div class="modal-header">
         <div>
-          <span class="modal-kicker">BANTU TABEL</span>
           <h2 id="table-builder-title">Tempel atau Susun Tabel</h2>
-          <p class="text-editor-sub">Salin tabel dari ChatGPT, Gemini, Word, atau Excel lalu tempel (<kbd class="inline-kbd">Ctrl</kbd>+<kbd class="inline-kbd">V</kbd>) di kotak bawah</p>
+          <p class="text-editor-sub">Salin tabel dari ChatGPT, Gemini, Word, atau Excel lalu tempel (<kbd class="inline-kbd kbd-anim kbd-ctrl">Ctrl</kbd>+<kbd class="inline-kbd kbd-anim kbd-v">V</kbd>) di kotak bawah</p>
         </div>
         <button type="button" id="btn-close-table-modal" class="modal-close" aria-label="Tutup bantu tabel">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
@@ -1193,9 +1193,10 @@
           <button type="button" id="btn-insert-table" class="btn-primary modal-cta">Sisipkan ke Teks</button>
         </div>
       </div>
+      <span class="win-resize-grip" aria-hidden="true"></span>
     </div>
   </div>
 
-  <script src="/static/app.js?v=30"></script>
+  <script src="/static/app.js?v=36"></script>
 </body>
 </html>

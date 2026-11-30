@@ -3099,14 +3099,194 @@ textarea {
 }
 
 .inline-kbd {
+  display: inline-block;
   font-family: inherit;
   font-size: 11px;
+  font-weight: 500;
   padding: 1px 6px;
   border: 1px solid var(--border);
   border-bottom-width: 2px;
   border-radius: 4px;
   background: var(--bg);
   color: var(--text);
+}
+
+.kbd-anim {
+  margin: 0 2px;
+  font-weight: 600;
+  will-change: background-color, color, transform;
+}
+
+.kbd-ctrl {
+  animation: kbdPulseCtrl 2.6s ease-in-out infinite;
+}
+
+.kbd-v,
+.kbd-enter {
+  animation: kbdPulseV 2.6s ease-in-out infinite;
+}
+
+.modal-backdrop.hidden .kbd-anim {
+  animation: none;
+}
+
+.win-window-card {
+  position: relative;
+}
+
+.win-window-card > .modal-header,
+.win-window-card > .modal-footer {
+  flex-shrink: 0;
+}
+
+.win-window-card.is-window-managed {
+  position: fixed;
+  margin: 0;
+  max-width: none;
+  max-height: none;
+}
+
+.modal-backdrop:not(.is-closing) .win-window-card.is-window-settled,
+.modal-backdrop:not(.is-closing) .win-window-card.is-window-managed {
+  animation: none;
+}
+
+.win-window-card.is-window-interacting {
+  transition: none !important;
+  user-select: none;
+}
+
+.win-window-header {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.win-window-card.is-window-dragging .win-window-header {
+  cursor: grabbing;
+}
+
+.win-resize-grip {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 20px;
+  height: 20px;
+  cursor: nwse-resize;
+  touch-action: none;
+  z-index: 6;
+  opacity: 0.45;
+  transition: opacity 0.15s ease;
+  background-image: linear-gradient(
+    -45deg,
+    transparent 0 28%,
+    var(--text-muted) 28% 38%,
+    transparent 38% 54%,
+    var(--text-muted) 54% 64%,
+    transparent 64% 100%
+  );
+  background-size: 13px 13px;
+  background-position: right 2px bottom 2px;
+  background-repeat: no-repeat;
+  border-bottom-right-radius: 12px;
+}
+
+.win-window-card:hover .win-resize-grip,
+.win-window-card.is-window-interacting .win-resize-grip {
+  opacity: 0.78;
+}
+
+@keyframes kbdPulseCtrl {
+  0%, 10%, 64%, 100% {
+    background: var(--bg);
+    color: var(--text);
+    border-color: var(--border);
+    transform: translateY(0);
+  }
+  16%, 56% {
+    background: #111215;
+    color: #ffffff;
+    border-color: #111215;
+    transform: translateY(1px);
+  }
+}
+
+@keyframes kbdPulseV {
+  0%, 30%, 64%, 100% {
+    background: var(--bg);
+    color: var(--text);
+    border-color: var(--border);
+    transform: translateY(0);
+  }
+  36%, 56% {
+    background: #111215;
+    color: #ffffff;
+    border-color: #111215;
+    transform: translateY(1px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kbd-ctrl,
+  .kbd-v,
+  .kbd-enter {
+    animation: none;
+  }
+}
+
+.kbd-anim {
+  margin: 0 2px;
+  font-weight: 600;
+  will-change: background-color, color, transform;
+}
+
+.kbd-ctrl {
+  animation: kbdPulseCtrl 2.6s ease-in-out infinite;
+}
+
+.kbd-v {
+  animation: kbdPulseV 2.6s ease-in-out infinite;
+}
+
+#table-builder-modal.hidden .kbd-anim {
+  animation: none;
+}
+
+@keyframes kbdPulseCtrl {
+  0%, 10%, 64%, 100% {
+    background: var(--bg);
+    color: var(--text);
+    border-color: var(--border);
+    transform: translateY(0);
+  }
+  16%, 56% {
+    background: #111215;
+    color: #ffffff;
+    border-color: #111215;
+    transform: translateY(1px);
+  }
+}
+
+@keyframes kbdPulseV {
+  0%, 30%, 64%, 100% {
+    background: var(--bg);
+    color: var(--text);
+    border-color: var(--border);
+    transform: translateY(0);
+  }
+  36%, 56% {
+    background: #111215;
+    color: #ffffff;
+    border-color: #111215;
+    transform: translateY(1px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kbd-ctrl,
+  .kbd-v {
+    animation: none;
+  }
 }
 
 /* -- Initial Page Loading Screen (White Dominant + Crisp Black Accent) -- */
@@ -3751,7 +3931,7 @@ textarea {
 
 .table-grid-scroll {
   flex: 1;
-  min-height: 160px;
+  min-height: 90px;
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: 10px;
