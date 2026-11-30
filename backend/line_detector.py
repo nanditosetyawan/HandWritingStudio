@@ -220,6 +220,117 @@ def _estimate_paper_box(bgr: np.ndarray) -> Tuple[int, int, int, int, np.ndarray
     return px0, py0, px1, py1, mask
 
 
+def _find_spread_gutter(
+    gray: np.ndarray,
+    y_top: int,
+    y_bot: int,
+    px0: int,
+    px1: int,
+    mid_x: int,
+) -> Tuple[Optional[int], Optional[int]]:
+    """
+    Deteksi celah jilid (spine gutter) pada foto buku terbuka dua halaman,
+    baik halaman dominan kanan (celah di kiri) maupun dominan kiri (celah di kanan),
+    sambil menolak gradasi bayangan satu halaman.
+    """
+    img_h, img_w = gray.shape
+    paper_w = max(px1 - px0, 20)
+    if y_bot - y_top < 24 or paper_w < 60:
+        return None, None
+
+    k_h = max(min((img_h // 80) | 1, 17), 7)
+    k_v = max(min((img_w // 64) | 1, 21), 9)
+    roi = gray[y_top:y_bot, :]
+    bh_t = cv2.morphologyEx(
+        roi, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (1, k_h))
+    ).astype(np.float32)
+    bh_v = cv2.morphologyEx(
+        roi, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (k_v, 1))
+    ).astype(np.float32)
+
+    bh_clean = np.maximum(bh_t - 0.5 * bh_v, 0.0)
+    col_clean = np.mean(bh_clean, axis=0)
+    col_vert = np.mean(bh_v, axis=0)
+
+    c_mid0 = px0 + int(paper_w * 0.28)
+    c_mid1 = max(c_mid0 + 1, px0 + int(paper_w * 0.72))
+    ref_e = float(np.percentile(col_clean[c_mid0:c_mid1], 65))
+    if ref_e < 0.8:
+        return None, None
+
+    gap_thresh = ref_e * 0.38
+    med_vert = float(np.median(col_vert[px0:px1]))
+    vert_thresh = max(med_vert * 2.5, 2.2)
+    smooth_k = np.ones(3, dtype=np.float32) / 3.0
+
+    bands = np.array_split(np.arange(bh_clean.shape[0]), 3)
+    band_profs = [
+        np.convolve(np.mean(bh_clean[b, :], axis=0), smooth_k, mode="same")
+        for b in bands
+        if len(b) > 0
+    ]
+    if len(band_profs) < 2:
+        return None, None
+
+    def _scan_side(direction: int) -> Optional[int]:
+        hits: List[int] = []
+        gaps_outer: List[int] = []
+        limit = (px0 + 3) if direction < 0 else (px1 - 4)
+        for prof in band_profs:
+            streak = 0
+            hit_inner: Optional[int] = None
+            x = mid_x
+            while (x >= limit) if direction < 0 else (x <= limit):
+                if prof[x] < gap_thresh:
+                    streak += 1
+                    if streak >= 4:
+                        hit_inner = x - direction * (streak - 1)
+                        break
+                else:
+                    streak = 0
+                x += direction
+            if hit_inner is not None:
+                hits.append(hit_inner)
+                gx = hit_inner
+                while (gx >= px0 + 2) if direction < 0 else (gx <= px1 - 3):
+                    if prof[gx] >= gap_thresh:
+                        break
+                    gx += direction
+                gaps_outer.append(gx)
+
+        if len(hits) < 2 or max(hits) - min(hits) > max(int(paper_w * 0.07), 12):
+            return None
+
+        if direction < 0:
+            gutter_inner = int(round(float(np.percentile(hits, 85))))
+            if gutter_inner > px0 + int(paper_w * 0.42):
+                return None
+            outer_end = max(min(gaps_outer) - 2, px0 + 2)
+            opposite_resume = (
+                (outer_end - px0) >= 8
+                and float(np.percentile(col_clean[px0 + 2 : outer_end], 75)) >= ref_e * 0.42
+            )
+            c0 = max(px0 + 2, min(hits) - max(int(paper_w * 0.04), 12))
+            c1 = min(px1 - 1, gutter_inner + max(int(paper_w * 0.015), 6))
+            crease_near = c1 > c0 and float(np.max(col_vert[c0:c1])) >= vert_thresh
+            return gutter_inner if (opposite_resume or crease_near) else None
+
+        gutter_inner = int(round(float(np.percentile(hits, 15))))
+        if gutter_inner < px1 - int(paper_w * 0.42):
+            return None
+        outer_start = min(max(gaps_outer) + 2, px1 - 2)
+        opposite_resume = (
+            (px1 - outer_start) >= 8
+            and float(np.percentile(col_clean[outer_start : px1 - 2], 75)) >= ref_e * 0.42
+        )
+        c0 = max(px0 + 1, gutter_inner - max(int(paper_w * 0.015), 6))
+        c1 = min(px1 - 2, max(hits) + max(int(paper_w * 0.04), 12))
+        crease_near = c1 > c0 and float(np.max(col_vert[c0:c1])) >= vert_thresh
+        return gutter_inner if (opposite_resume or crease_near) else None
+
+    return _scan_side(-1), _scan_side(+1)
+
+
 def _detect_page_bounds(
     gray: np.ndarray,
     ridge_map: np.ndarray,
@@ -295,6 +406,16 @@ def _detect_page_bounds(
                 break
         else:
             low_streak = 0
+
+    # Deteksi celah jilid (buku terbuka 2 halaman) tanpa terpengaruh smearing ridge_map
+    gutter_left, gutter_right = _find_spread_gutter(
+        gray, y_top, y_bot, px0, px1, mid_x
+    )
+    spine_pad = max(int(paper_w * 0.025), 10)
+    if gutter_left is not None:
+        x_start = max(x_start, gutter_left + spine_pad)
+    if gutter_right is not None:
+        x_end = min(x_end, gutter_right - spine_pad)
 
     # Deteksi garis margin vertikal (merah/biru) jika ada di 5–28% kiri area kertas
     m_start = max(x_start + 5, px0 + int(paper_w * 0.05))

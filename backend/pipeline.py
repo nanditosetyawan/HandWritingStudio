@@ -45,7 +45,7 @@ _VALID_HEX_COLOR_RE = re.compile(r"^#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
 _CACHE_LOCK = threading.RLock()
 _PAPER_CACHE: OrderedDict[str, dict] = OrderedDict()
-_DISK_CACHE_DIR = Path(tempfile.gettempdir()) / "hw_paper_cache_v9"
+_DISK_CACHE_DIR = Path(tempfile.gettempdir()) / "hw_paper_cache_v10"
 _DISK_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 
