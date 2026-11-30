@@ -16,11 +16,10 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 WATERMARK_TEXT = "MADE BY GITHUB @nanditosetyawan"
 
 _FONT_CANDIDATES = (
-    Path(r"C:\Windows\Fonts\segoeuisl.ttf"),  # Segoe UI Semilight (semi tipis rapi)
-    Path(r"C:\Windows\Fonts\calibril.ttf"),   # Calibri Light
-    Path(r"C:\Windows\Fonts\segoeuil.ttf"),   # Segoe UI Light
-    Path(r"C:\Windows\Fonts\segoeui.ttf"),
+    Path(r"C:\Windows\Fonts\segoeui.ttf"),    # Segoe UI Regular + stroke tipis (~50% lebih tebal dari Semilight)
+    Path(r"C:\Windows\Fonts\calibri.ttf"),
     Path(r"C:\Windows\Fonts\arial.ttf"),
+    Path(r"C:\Windows\Fonts\segoeuisl.ttf"),
 )
 
 
@@ -46,27 +45,42 @@ def _build_watermark_stamp(font_size: int, text: str) -> Image.Image:
     else:
         font = ImageFont.load_default()
 
+    stroke_hi = max(1, hi_size // 34)
     probe = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
     pdraw = ImageDraw.Draw(probe)
-    bbox = pdraw.textbbox((0, 0), text, font=font)
+    bbox = pdraw.textbbox((0, 0), text, font=font, stroke_width=stroke_hi)
     tw = max(bbox[2] - bbox[0], 20)
     th = max(bbox[3] - bbox[1], 10)
-    pad = max(14, hi_size // 2)
+    pad = max(16, hi_size // 2)
 
     canvas_w = tw + pad * 2
     canvas_h = th + pad * 2
     tx = pad - bbox[0]
     ty = pad - bbox[1]
 
-    # Layer kontras tipis di belakang teks putih agar tetap terlihat pada kertas terang
+    # Naikkan ketebalan (stroke_hi) dan kepekatan ~50% dibanding versi awal
     shadow = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
     sdraw = ImageDraw.Draw(shadow)
-    sdraw.text((tx + ss, ty + ss), text, font=font, fill=(105, 112, 122, 42))
+    sdraw.text(
+        (tx + ss, ty + ss),
+        text,
+        font=font,
+        fill=(78, 84, 94, 72),
+        stroke_width=stroke_hi,
+        stroke_fill=(78, 84, 94, 72),
+    )
     shadow = shadow.filter(ImageFilter.GaussianBlur(radius=1.0))
 
     fg = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
     fdraw = ImageDraw.Draw(fg)
-    fdraw.text((tx, ty), text, font=font, fill=(255, 255, 255, 195))
+    fdraw.text(
+        (tx, ty),
+        text,
+        font=font,
+        fill=(255, 255, 255, 250),
+        stroke_width=stroke_hi,
+        stroke_fill=(255, 255, 255, 250),
+    )
 
     stamp_hi = Image.alpha_composite(shadow, fg)
     stamp = stamp_hi.resize((max(8, canvas_w // ss), max(8, canvas_h // ss)), Image.LANCZOS)
