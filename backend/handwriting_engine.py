@@ -191,7 +191,8 @@ def _measure_word_glyphs(
         session_sp = injector.session.spacing_bias if hasattr(injector, "session") else 0.0
         chaos_scale = float(getattr(injector, "chaos", 1.0))
         spacing_jitter = injector.rng.uniform(-char_spacing_v * 0.55, char_spacing_v * 0.85) * chaos_scale + session_sp
-        min_step = (ink_w * 0.72) if style.get("name") == "cursive" else (ink_w * 0.85)
+        is_cursive_flow = style.get("name", "").lower() == "cursive" or bool(layout.get("cursive_flow"))
+        min_step = (ink_w * 0.72) if is_cursive_flow else (ink_w * 0.85)
         step = max((base_step + kerning_gap + (base_step * spacing_jitter)) * sp_mul, min_step, 3.0)
 
         items.append({

@@ -63,6 +63,9 @@ const state = {
   pages: [initialPage],
   activePageId: initialPage.id,
   defaultStyleName: "casual",
+  stylesAll: [],
+  moreStyleIds: new Set(),
+  styleNameById: {},
   leftTab: "controls",
   applyFilterAll: false,
   globalFilter: defaultFilterState(),
@@ -179,6 +182,13 @@ const els = {
   macBtnClose: document.getElementById("mac-btn-close"),
   macBtnMin: document.getElementById("mac-btn-min"),
   macBtnMax: document.getElementById("mac-btn-max"),
+  moreFontsModal: document.getElementById("more-fonts-modal"),
+  moreFontsCard: document.getElementById("more-fonts-card"),
+  moreFontsTitlebar: document.getElementById("more-fonts-titlebar"),
+  moreFontsGrid: document.getElementById("more-styles-grid"),
+  moreFontsBtnClose: document.getElementById("more-fonts-btn-close"),
+  moreFontsBtnMin: document.getElementById("more-fonts-btn-min"),
+  moreFontsBtnMax: document.getElementById("more-fonts-btn-max"),
   previewTabs: document.getElementById("preview-tabs"),
   btnReloadPreview: document.getElementById("btn-reload-preview"),
   previewImg: document.getElementById("preview-img"),
@@ -210,14 +220,82 @@ async function init() {
   await loadStyles();
 }
 
+function createStyleCardEl(styleMeta, onPick) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "style-card";
+  btn.dataset.style = styleMeta.id;
+  if (styleMeta.description) btn.title = styleMeta.description;
+
+  const titleEl = document.createElement("span");
+  titleEl.className = "style-card-title";
+  titleEl.textContent = styleMeta.name;
+
+  const subEl = document.createElement("span");
+  subEl.className = "style-card-sub";
+  subEl.textContent = `Variasi: ${styleMeta.variation_level}`;
+
+  btn.appendChild(titleEl);
+  btn.appendChild(subEl);
+  btn.addEventListener("click", onPick);
+  return btn;
+}
+
+function selectStyleForActivePage(styleId) {
+  const page = getActivePage();
+  page.styleName = styleId;
+  syncStyleSelectionUI(page);
+  triggerLiveRenderForPage(page.id, 0);
+}
+
+function syncStyleSelectionUI(page = getActivePage()) {
+  if (!page) return;
+  const activeStyle = page.styleName;
+  const isMoreStyle = state.moreStyleIds.has(activeStyle);
+
+  if (els.styleGrid) {
+    els.styleGrid.querySelectorAll(".style-card[data-style]").forEach((c) => {
+      c.classList.toggle("active", c.dataset.style === activeStyle);
+    });
+    const moreBtn = document.getElementById("btn-more-styles");
+    if (moreBtn) {
+      moreBtn.classList.toggle("active", isMoreStyle);
+      const subEl = moreBtn.querySelector(".style-card-sub");
+      if (subEl) {
+        subEl.textContent = isMoreStyle
+          ? `Aktif: ${state.styleNameById[activeStyle] || activeStyle}`
+          : `${state.moreStyleIds.size} font lainnya`;
+      }
+    }
+  }
+
+  if (els.moreFontsGrid) {
+    els.moreFontsGrid.querySelectorAll(".style-card[data-style]").forEach((c) => {
+      c.classList.toggle("active", c.dataset.style === activeStyle);
+    });
+  }
+}
+
 async function loadStyles() {
   try {
     const res = await fetch("/api/styles");
     const data = await res.json();
     const styles = data.styles || [];
 
+    state.stylesAll = styles;
+    state.moreStyleIds = new Set(
+      styles.filter((s) => s.category === "more").map((s) => s.id)
+    );
+    state.styleNameById = {};
+    styles.forEach((s) => {
+      state.styleNameById[s.id] = s.name;
+    });
+
+    const primaryStyles = styles.filter((s) => s.category !== "more");
+    const moreStyles = styles.filter((s) => s.category === "more");
+
     if (styles.length > 0) {
-      state.defaultStyleName = styles[0].id;
+      state.defaultStyleName = (primaryStyles[0] || styles[0]).id;
       const curPage = getActivePage();
       if (!styles.some((s) => s.id === curPage.styleName)) {
         curPage.styleName = state.defaultStyleName;
@@ -225,26 +303,37 @@ async function loadStyles() {
     }
 
     els.styleGrid.innerHTML = "";
-    const curStyle = getActivePage().styleName;
-    styles.forEach((s) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = `style-card ${s.id === curStyle ? "active" : ""}`;
-      btn.dataset.style = s.id;
-      btn.innerHTML = `
-        <span class="style-card-title">${s.name}</span>
-        <span class="style-card-sub">Variasi: ${s.variation_level}</span>
-      `;
-      btn.addEventListener("click", () => {
-        const page = getActivePage();
-        page.styleName = s.id;
-        els.styleGrid.querySelectorAll(".style-card").forEach((c) => {
-          c.classList.toggle("active", c.dataset.style === page.styleName);
-        });
-        triggerLiveRenderForPage(page.id, 0);
-      });
-      els.styleGrid.appendChild(btn);
+    primaryStyles.forEach((s) => {
+      const card = createStyleCardEl(s, () => selectStyleForActivePage(s.id));
+      els.styleGrid.appendChild(card);
     });
+
+    // Kotak kanan 'More' -> membuka floating window font dari folder fonts/More
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.id = "btn-more-styles";
+    moreBtn.className = "style-card style-card-more";
+    moreBtn.innerHTML = `
+      <span class="style-card-head">
+        <span class="style-card-title">More</span>
+        <svg class="style-card-more-arrow" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </span>
+      <span class="style-card-sub">${moreStyles.length} font lainnya</span>
+    `;
+    moreBtn.addEventListener("click", toggleMoreFontsModal);
+    els.styleGrid.appendChild(moreBtn);
+
+    if (els.moreFontsGrid) {
+      els.moreFontsGrid.innerHTML = "";
+      moreStyles.forEach((s) => {
+        const card = createStyleCardEl(s, () => selectStyleForActivePage(s.id));
+        els.moreFontsGrid.appendChild(card);
+      });
+    }
+
+    syncStyleSelectionUI(getActivePage());
   } catch {
     showError("Gagal memuat daftar style dari server.");
   }
@@ -545,10 +634,8 @@ function syncDomFromActivePage() {
   const lineCnt = page.text ? page.text.split("\n").length : 0;
   els.lineCount.textContent = `${lineCnt} baris`;
 
-  // Style
-  els.styleGrid.querySelectorAll(".style-card").forEach((c) => {
-    c.classList.toggle("active", c.dataset.style === page.styleName);
-  });
+  // Style (primary + More font card)
+  syncStyleSelectionUI(page);
 
   // Ink weight
   els.weightGroup.querySelectorAll(".pill").forEach((p) => {
@@ -1116,7 +1203,7 @@ async function flushLiveRenderForPage(pageId) {
     latest.stats = {
       linesText: `Baris: ${data.lines_filled} / ${data.lines_detected}`,
       confText: `${(data.paper_method || "cv").toUpperCase()} · ${Math.round(data.paper_confidence * 100)}%`,
-      styleText: `Style: ${data.style_used} · ${data.ink_weight || latest.inkWeight} · Acak ${chaosLabel}${filterInfo}`,
+      styleText: `Style: ${state.styleNameById[data.style_used] || data.style_used} · ${data.ink_weight || latest.inkWeight} · Acak ${chaosLabel}${filterInfo}`,
     };
 
     if (state.activePageId === pageId) {
@@ -1206,10 +1293,10 @@ function syncDownloadFormatUI() {
     els.btnConfirmDownload.disabled = false;
     if (isMulti && ext === "pdf") {
       els.btnConfirmDownload.textContent = `Download PDF (${readyCount} Hal)`;
-      els.downloadModeHint.textContent = `${readyCount} kotak di tab More akan digabung ke 1 file PDF sesuai urutan (1 kotak = 1 halaman).`;
+      els.downloadModeHint.textContent = `${readyCount} kertas akan digabung ke 1 file PDF sesuai urutan (1 kotak = 1 halaman).`;
     } else if (isMulti) {
       els.btnConfirmDownload.textContent = `Download ZIP (${readyCount} ${ext.toUpperCase()})`;
-      els.downloadModeHint.textContent = `${readyCount} halaman .${ext} akan dikemas menjadi 1 arsip .zip berurutan.`;
+      els.downloadModeHint.textContent = `${readyCount} gambar berurutan (01.${ext}, 02.${ext}, ...) dikemas menjadi 1 arsip .zip.`;
     } else {
       els.btnConfirmDownload.textContent = `Download ${ext.toUpperCase()}`;
       els.downloadModeHint.textContent = `Siap mengunduh 1 file format .${ext} (klik format lain untuk gabung ke ZIP).`;
@@ -1221,8 +1308,8 @@ function syncDownloadFormatUI() {
       ? `Download ZIP (${readyCount} Hal)`
       : `Download ZIP (${count} File)`;
     els.downloadModeHint.textContent = isMulti
-      ? `${readyCount} halaman (${names}) akan dikemas berurutan dalam 1 arsip .zip.`
-      : `Format terpilih (${names}) akan dikemas menjadi 1 arsip .zip.`;
+      ? `${readyCount} halaman (${names}): tiap format gambar di-zip per folder/format (01, 02, ...) lalu digabung jadi 1 .zip.`
+      : `Format terpilih (${names}) langsung dikemas bersama dalam 1 arsip .zip.`;
   }
 }
 
@@ -1923,6 +2010,132 @@ if (els.macBtnMax && els.aboutModalCard) {
   });
 }
 
+// ── Modal More Fonts (macOS Floating & Draggable Window) ─────────────────────
+
+let moreFontsHasCustomPos = false;
+
+function clampMoreFontsWindow() {
+  if (!els.moreFontsCard) return;
+  const card = els.moreFontsCard;
+  const rect = card.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return;
+
+  const pad = 8;
+  const maxX = Math.max(pad, window.innerWidth - rect.width - pad);
+  const maxY = Math.max(pad, window.innerHeight - rect.height - pad);
+  const curLeft = parseFloat(card.style.left);
+  const curTop = parseFloat(card.style.top);
+
+  const clampedLeft = Math.min(Math.max(pad, Number.isFinite(curLeft) ? curLeft : rect.left), maxX);
+  const clampedTop = Math.min(Math.max(pad, Number.isFinite(curTop) ? curTop : rect.top), maxY);
+  card.style.left = `${Math.round(clampedLeft)}px`;
+  card.style.top = `${Math.round(clampedTop)}px`;
+}
+
+function openMoreFontsModal() {
+  if (!els.moreFontsModal || !els.moreFontsCard) return;
+  els.moreFontsModal.classList.remove("hidden");
+  if (!moreFontsHasCustomPos) {
+    els.moreFontsCard.style.left = "24px";
+    els.moreFontsCard.style.top = "82px";
+  }
+  syncStyleSelectionUI(getActivePage());
+  requestAnimationFrame(clampMoreFontsWindow);
+}
+
+function closeMoreFontsModal() {
+  if (!els.moreFontsModal) return;
+  els.moreFontsModal.classList.add("hidden");
+}
+
+function toggleMoreFontsModal() {
+  if (!els.moreFontsModal) return;
+  if (els.moreFontsModal.classList.contains("hidden")) {
+    openMoreFontsModal();
+  } else {
+    closeMoreFontsModal();
+  }
+}
+
+if (els.moreFontsBtnClose) {
+  els.moreFontsBtnClose.addEventListener("click", closeMoreFontsModal);
+}
+if (els.moreFontsBtnMin && els.moreFontsCard) {
+  els.moreFontsBtnMin.addEventListener("click", () => {
+    els.moreFontsCard.classList.toggle("is-compact");
+    requestAnimationFrame(clampMoreFontsWindow);
+  });
+}
+if (els.moreFontsBtnMax && els.moreFontsCard) {
+  els.moreFontsBtnMax.addEventListener("click", () => {
+    els.moreFontsCard.classList.toggle("is-expanded");
+    setTimeout(clampMoreFontsWindow, 240);
+  });
+}
+
+if (els.moreFontsTitlebar && els.moreFontsCard) {
+  let dragState = null;
+
+  els.moreFontsTitlebar.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (e.target.closest(".mac-dot")) return;
+
+    const card = els.moreFontsCard;
+    const rect = card.getBoundingClientRect();
+    card.style.left = `${Math.round(rect.left)}px`;
+    card.style.top = `${Math.round(rect.top)}px`;
+    card.classList.add("is-dragging");
+
+    dragState = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originLeft: rect.left,
+      originTop: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+
+    try {
+      els.moreFontsTitlebar.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    e.preventDefault();
+  });
+
+  els.moreFontsTitlebar.addEventListener("pointermove", (e) => {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    const pad = 8;
+    const maxX = Math.max(pad, window.innerWidth - dragState.width - pad);
+    const maxY = Math.max(pad, window.innerHeight - dragState.height - pad);
+    const nextX = Math.min(Math.max(pad, dragState.originLeft + (e.clientX - dragState.startX)), maxX);
+    const nextY = Math.min(Math.max(pad, dragState.originTop + (e.clientY - dragState.startY)), maxY);
+    els.moreFontsCard.style.left = `${Math.round(nextX)}px`;
+    els.moreFontsCard.style.top = `${Math.round(nextY)}px`;
+    moreFontsHasCustomPos = true;
+  });
+
+  const endDrag = (e) => {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    els.moreFontsCard.classList.remove("is-dragging");
+    try {
+      els.moreFontsTitlebar.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    dragState = null;
+  };
+
+  els.moreFontsTitlebar.addEventListener("pointerup", endDrag);
+  els.moreFontsTitlebar.addEventListener("pointercancel", endDrag);
+  window.addEventListener("resize", () => {
+    if (els.moreFontsModal && !els.moreFontsModal.classList.contains("hidden")) {
+      clampMoreFontsWindow();
+    }
+  });
+}
+
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (els.alertModal && !els.alertModal.classList.contains("hidden")) {
@@ -1931,6 +2144,8 @@ document.addEventListener("keydown", (e) => {
       closeNotPaperModal();
     } else if (els.aboutModal && !els.aboutModal.classList.contains("hidden")) {
       closeAboutModal();
+    } else if (els.moreFontsModal && !els.moreFontsModal.classList.contains("hidden")) {
+      closeMoreFontsModal();
     } else if (!els.guideModal.classList.contains("hidden")) {
       closeGuideModal();
     } else if (!els.downloadModal.classList.contains("hidden")) {

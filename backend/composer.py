@@ -142,8 +142,14 @@ def compose_batch(
 ) -> dict:
     """
     Export kumpulan halaman terurut (`1..N`) ke PDF multi-halaman dan/atau PNG/JPG.
-    - Jika multi-halaman dan format hanya 'pdf': hasilkan 1 file .pdf langsung (1 kotak = 1 halaman).
-    - Jika format > 1 atau multi-halaman dengan PNG/JPG: kemas ke 1 arsip .zip berurutan.
+    Aturan pengemasan:
+    - 1 halaman, 1 format               -> file langsung (.pdf / .png / .jpg)
+    - 1 halaman, >1 format              -> 1 ZIP datar berisi seluruh format terpilih
+    - Multi halaman (>1), PDF saja      -> 1 PDF multi-halaman berurutan
+    - Multi halaman (>1), 1 format gbr  -> 1 ZIP berisi 01.ext, 02.ext, ...
+    - Multi halaman (>1), >1 format     -> tiap format gbr di-zip dulu (`png.zip` / `jpg.zip`
+                                           berisi 01.ext, 02.ext, ...) lalu digabung bersama
+                                           PDF ke dalam 1 arsip .zip utama
     """
     if not rgb_pages:
         raise ValueError("Minimal harus ada 1 halaman kertas untuk diekspor.")
@@ -160,14 +166,19 @@ def compose_batch(
 
     output_stem = _safe_output_stem(output_stem, prefix="handwriting")
 
-    bundle_files: List[Tuple[Path, str]] = []
-    is_single_page = len(rgb_pages) == 1
+    n_pages = len(rgb_pages)
+    is_single_page = n_pages == 1
+    multi_formats = len(valid) >= 2
+    idx_pad = max(2, len(str(n_pages)))
+
+    top_items: List[Tuple[Path, str]] = []
+    temp_files: List[Path] = []
 
     if "pdf" in valid:
         pdf_path = OUTPUT_DIR / f"{output_stem}.pdf"
         # Hindari duplikasi salinan gambar full-res bila sudah berformat RGB
         rgb_list = [im if im.mode == "RGB" else im.convert("RGB") for im in rgb_pages]
-        if len(rgb_list) == 1:
+        if n_pages == 1:
             rgb_list[0].save(str(pdf_path), "PDF", resolution=200.0, quality=jpeg_quality, subsampling=0)
         else:
             rgb_list[0].save(
@@ -179,41 +190,75 @@ def compose_batch(
                 quality=jpeg_quality,
                 subsampling=0,
             )
-        bundle_files.append((pdf_path, f"{output_stem}.pdf"))
+        pdf_arc = f"{output_stem}.pdf" if is_single_page else "handwriting.pdf"
+        top_items.append((pdf_path, pdf_arc))
+        temp_files.append(pdf_path)
 
     for img_fmt in ("png", "jpg"):
         if img_fmt not in valid:
             continue
-        for idx, page_im in enumerate(rgb_pages, start=1):
-            rgb = page_im if page_im.mode == "RGB" else page_im.convert("RGB")
-            fname = f"{output_stem}.{img_fmt}" if is_single_page else f"{output_stem}_hal_{idx:02d}.{img_fmt}"
+
+        if is_single_page:
+            rgb = rgb_pages[0] if rgb_pages[0].mode == "RGB" else rgb_pages[0].convert("RGB")
+            fname = f"{output_stem}.{img_fmt}"
             fpath = OUTPUT_DIR / fname
             if img_fmt == "png":
                 rgb.save(str(fpath), "PNG", compress_level=6)
             else:
                 rgb.save(str(fpath), "JPEG", quality=jpeg_quality, subsampling=0, optimize=True)
-            arc_name = fname if is_single_page else f"halaman_{idx:02d}.{img_fmt}"
-            bundle_files.append((fpath, arc_name))
+            top_items.append((fpath, fname))
+            temp_files.append(fpath)
+            continue
 
-    needs_zip = len(valid) >= 2 or (not is_single_page and any(f in ("png", "jpg") for f in valid))
+        fmt_disk_files: List[Tuple[Path, str]] = []
+        for idx, page_im in enumerate(rgb_pages, start=1):
+            rgb = page_im if page_im.mode == "RGB" else page_im.convert("RGB")
+            seq_name = f"{idx:0{idx_pad}d}.{img_fmt}"
+            disk_path = OUTPUT_DIR / f"{output_stem}_{seq_name}"
+            if img_fmt == "png":
+                rgb.save(str(disk_path), "PNG", compress_level=6)
+            else:
+                rgb.save(str(disk_path), "JPEG", quality=jpeg_quality, subsampling=0, optimize=True)
+            fmt_disk_files.append((disk_path, seq_name))
+            temp_files.append(disk_path)
+
+        if multi_formats:
+            # Lebih dari 1 format -> zip dulu semua gambar format ini menjadi png.zip / jpg.zip
+            fmt_zip_path = OUTPUT_DIR / f"{output_stem}_{img_fmt}.zip"
+            with zipfile.ZipFile(fmt_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as inner_zf:
+                for fpath, seq_name in fmt_disk_files:
+                    inner_zf.write(fpath, arcname=seq_name)
+            for fpath, _ in fmt_disk_files:
+                try:
+                    fpath.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            top_items.append((fmt_zip_path, f"{img_fmt}.zip"))
+            temp_files.append(fmt_zip_path)
+        else:
+            # Hanya 1 format gambar (banyak halaman) -> masukkan 01.ext, 02.ext langsung ke ZIP akhir
+            top_items.extend(fmt_disk_files)
+
+    needs_zip = multi_formats or (not is_single_page and any(f in ("png", "jpg") for f in valid))
     if not needs_zip:
-        target_path, _ = bundle_files[0]
+        target_path, _ = top_items[0]
         return {
             "output_path": str(target_path),
             "filename": target_path.name,
             "is_zip": False,
             "ext": valid[0],
-            "total_pages": len(rgb_pages),
+            "total_pages": n_pages,
             "formats": valid,
         }
 
     zip_path = OUTPUT_DIR / f"{output_stem}.zip"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for fpath, arcname in bundle_files:
+        for fpath, arcname in top_items:
             if fpath.exists():
-                zf.write(fpath, arcname=arcname)
-    # Bersihkan file pecahan intermediate agar folder output/ tidak menumpuk sampah
-    for fpath, _ in bundle_files:
+                ctype = zipfile.ZIP_STORED if arcname.endswith(".zip") else zipfile.ZIP_DEFLATED
+                zf.write(fpath, arcname=arcname, compress_type=ctype)
+    # Bersihkan file intermediate agar folder output/ hanya menyimpan arsip final
+    for fpath in temp_files:
         try:
             fpath.unlink(missing_ok=True)
         except OSError:
@@ -224,7 +269,7 @@ def compose_batch(
         "filename": zip_path.name,
         "is_zip": True,
         "ext": "zip",
-        "total_pages": len(rgb_pages),
+        "total_pages": n_pages,
         "formats": valid,
     }
 

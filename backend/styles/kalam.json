@@ -1,0 +1,37 @@
+{
+  "name": "Kalam",
+  "category": "more",
+  "description": "Tulisan bolpoin miring alami dengan alur seimbang",
+  "variation_level": "high",
+  "seed_intensity": 1.00,
+  "font_file": "fonts/More/Kalam-Regular.ttf",
+
+  "variation": {
+    "rotation_range": [-6, 6],
+    "baseline_drift_range": [-0.06, 0.06],
+    "size_variation": 0.10,
+    "aspect_jitter": 0.08,
+    "shear_range": [-0.08, 0.05],
+    "ink_opacity_range": [0.86, 1.0],
+    "char_x_jitter": 0.55,
+    "elastic_warp": 0.028,
+    "roughness": 0.20,
+    "char_spacing_variation": 0.07,
+    "word_spacing_variation": 0.09,
+    "ou_sigma_ratio": 0.029,
+    "zone_ratio": 0.048
+  },
+
+  "ink": {
+    "color": [18, 15, 80],
+    "opacity": 0.95
+  },
+
+  "layout": {
+    "font_size_ratio": 0.70,
+    "line_padding_top": 0.05,
+    "char_spacing_extra": 1,
+    "word_spacing_extra": 3
+  }
+}
+

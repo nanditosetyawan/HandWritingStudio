@@ -1,0 +1,37 @@
+{
+  "name": "Architects Daughter",
+  "category": "more",
+  "description": "Tulisan rapi bergaya sketsa arsitektur yang jelas terbaca",
+  "variation_level": "medium",
+  "seed_intensity": 0.78,
+  "font_file": "fonts/More/ArchitectsDaughter-Regular.ttf",
+
+  "variation": {
+    "rotation_range": [-4.5, 4.5],
+    "baseline_drift_range": [-0.045, 0.045],
+    "size_variation": 0.07,
+    "aspect_jitter": 0.06,
+    "shear_range": [-0.05, 0.05],
+    "ink_opacity_range": [0.89, 1.0],
+    "char_x_jitter": 0.4,
+    "elastic_warp": 0.022,
+    "roughness": 0.14,
+    "char_spacing_variation": 0.05,
+    "word_spacing_variation": 0.07,
+    "ou_sigma_ratio": 0.021,
+    "zone_ratio": 0.036
+  },
+
+  "ink": {
+    "color": [15, 15, 85],
+    "opacity": 0.96
+  },
+
+  "layout": {
+    "font_size_ratio": 0.66,
+    "line_padding_top": 0.05,
+    "char_spacing_extra": 0,
+    "word_spacing_extra": 3
+  }
+}
+

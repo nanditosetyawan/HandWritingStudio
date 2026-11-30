@@ -1,0 +1,37 @@
+{
+  "name": "Gochi Hand",
+  "category": "more",
+  "description": "Goresan spidol tipis yang tegas, ekspresif, dan energik",
+  "variation_level": "high",
+  "seed_intensity": 1.06,
+  "font_file": "fonts/More/GochiHand-Regular.ttf",
+
+  "variation": {
+    "rotation_range": [-7, 7],
+    "baseline_drift_range": [-0.07, 0.07],
+    "size_variation": 0.11,
+    "aspect_jitter": 0.09,
+    "shear_range": [-0.08, 0.08],
+    "ink_opacity_range": [0.85, 1.0],
+    "char_x_jitter": 0.6,
+    "elastic_warp": 0.032,
+    "roughness": 0.22,
+    "char_spacing_variation": 0.08,
+    "word_spacing_variation": 0.10,
+    "ou_sigma_ratio": 0.031,
+    "zone_ratio": 0.052
+  },
+
+  "ink": {
+    "color": [20, 18, 75],
+    "opacity": 0.95
+  },
+
+  "layout": {
+    "font_size_ratio": 0.60,
+    "line_padding_top": 0.05,
+    "char_spacing_extra": 1,
+    "word_spacing_extra": 4
+  }
+}
+

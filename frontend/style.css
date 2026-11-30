@@ -790,6 +790,28 @@ textarea {
   font-size: 11px;
   color: var(--text-muted);
   margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.style-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.style-card-more-arrow {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform 0.14s ease, color 0.14s ease;
+}
+
+.style-card-more:hover .style-card-more-arrow,
+.style-card-more.active .style-card-more-arrow {
+  color: var(--text);
+  transform: translateX(2px);
 }
 
 /* Swatches */
@@ -2678,6 +2700,83 @@ textarea {
 
 .about-footer {
   padding: 12px 28px;
+}
+
+/* -- Draggable More Fonts Window (macOS Style) ----------------------- */
+.floating-window-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  pointer-events: none;
+}
+
+.floating-window-layer.hidden {
+  display: none;
+}
+
+.more-fonts-card {
+  position: fixed;
+  left: 24px;
+  top: 82px;
+  width: min(468px, calc(100vw - 24px));
+  max-width: none;
+  min-height: 0;
+  max-height: calc(100vh - 32px);
+  margin: 0;
+  pointer-events: auto;
+  transition: width 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.more-fonts-card.is-expanded {
+  width: min(690px, calc(100vw - 24px));
+  max-width: none;
+}
+
+.more-fonts-card.is-dragging {
+  transition: none !important;
+  user-select: none;
+}
+
+.more-fonts-titlebar {
+  cursor: grab;
+  touch-action: none;
+}
+
+.more-fonts-card.is-dragging .more-fonts-titlebar {
+  cursor: grabbing;
+}
+
+.more-drag-pill {
+  justify-self: end;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 8px;
+  background: var(--bg);
+  letter-spacing: 0.01em;
+}
+
+.more-fonts-body {
+  padding: 18px 20px;
+  background: var(--bg);
+  overflow-y: auto;
+  max-height: min(450px, calc(100vh - 154px));
+}
+
+.more-fonts-card.is-compact .more-fonts-body {
+  max-height: 205px;
+}
+
+.more-fonts-card.is-expanded .more-fonts-grid {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+@media (max-width: 560px) {
+  .more-fonts-card.is-expanded .more-fonts-grid {
+    grid-template-columns: 1fr 1fr;
+  }
 }
 
 .inline-kbd {

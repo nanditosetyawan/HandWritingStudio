@@ -146,14 +146,49 @@ def _personality_wildness_score(raw: dict, intensity: float) -> float:
     return float(np.clip(0.70 * rms + 0.30 * peak, 0.0, 1.0))
 
 
-def _style_intensity(style_name: str) -> float:
+_VARIATION_LEVEL_INTENSITY = {
+    "low": 0.65,
+    "medium": 0.85,
+    "high": 1.08,
+    "very_high": 1.26,
+}
+
+_VARIATION_LEVEL_OU = {
+    "low": 0.016,
+    "medium": 0.024,
+    "high": 0.032,
+    "very_high": 0.042,
+}
+
+_VARIATION_LEVEL_ZONE = {
+    "low": 0.030,
+    "medium": 0.042,
+    "high": 0.054,
+    "very_high": 0.068,
+}
+
+
+def _style_intensity(style_or_name: Union[str, dict]) -> float:
     """Faktor intensitas gaya penulisan untuk konsistensi sampling seed & sesi."""
+    if isinstance(style_or_name, dict):
+        if style_or_name.get("seed_intensity") is not None:
+            return float(np.clip(float(style_or_name["seed_intensity"]), 0.40, 1.60))
+        style_name = str(style_or_name.get("name", "casual")).lower()
+        var_level = str(style_or_name.get("variation_level", "")).lower()
+    else:
+        style_name = str(style_or_name or "casual").lower()
+        var_level = ""
+
     if style_name == "neat":
         return 0.70
     if style_name == "messy":
         return 1.30
     if style_name == "cursive":
         return 0.92
+    if style_name == "casual":
+        return 1.05
+    if var_level in _VARIATION_LEVEL_INTENSITY:
+        return _VARIATION_LEVEL_INTENSITY[var_level]
     return 1.05
 
 
@@ -200,7 +235,7 @@ def pick_filtered_seed(
     """
     c = float(np.clip(chaos, 0.25, 1.0))
     entropy_rng = np.random.default_rng()
-    intensity = _style_intensity(style.get("name", "casual"))
+    intensity = _style_intensity(style)
 
     if c >= 0.995:
         seed = int(entropy_rng.integers(0, 999999))
@@ -245,8 +280,33 @@ class VariationInjector:
         self._last_quadrant: Dict[str, int] = {}
 
         # Kepribadian penulis untuk seed ini (diskalakan proporsional oleh chaos)
-        self._style_name = style.get("name", "casual")
-        self._intensity = _style_intensity(self._style_name)
+        self._style_name = str(style.get("name", "casual"))
+        style_low = self._style_name.lower()
+        var_level = str(style.get("variation_level", "high")).lower()
+        self._intensity = _style_intensity(style)
+
+        if self.var.get("ou_sigma_ratio") is not None:
+            self._ou_sigma_ratio = float(self.var["ou_sigma_ratio"])
+        elif style_low == "neat":
+            self._ou_sigma_ratio = 0.018
+        elif style_low == "messy":
+            self._ou_sigma_ratio = 0.044
+        elif style_low in ("casual", "cursive"):
+            self._ou_sigma_ratio = 0.030
+        else:
+            self._ou_sigma_ratio = _VARIATION_LEVEL_OU.get(var_level, 0.030)
+
+        if self.var.get("zone_ratio") is not None:
+            self._zone_ratio = float(self.var["zone_ratio"])
+        elif style_low == "neat":
+            self._zone_ratio = 0.032
+        elif style_low == "messy":
+            self._zone_ratio = 0.072
+        elif style_low in ("casual", "cursive"):
+            self._zone_ratio = 0.052
+        else:
+            self._zone_ratio = _VARIATION_LEVEL_ZONE.get(var_level, 0.052)
+
         raw = _sample_raw_personality(self.rng, self._intensity)
         c = self.chaos
 
@@ -414,7 +474,7 @@ class VariationInjector:
         harm2 = np.sin(self._char_step * s.baseline_wave_freq2 + s.baseline_wave_phase2)
         wave_y = (0.68 * harm1 + 0.32 * harm2) * s.baseline_wave_amp * font_size
 
-        ou_sigma = font_size * (0.018 if self._style_name == "neat" else 0.044 if self._style_name == "messy" else 0.030) * c
+        ou_sigma = font_size * self._ou_sigma_ratio * c
         ou_cap = max(font_size * 0.085 * c, 0.5)
         self._ou_state = float(np.clip(0.72 * self._ou_state + self.rng.normal(0.0, ou_sigma), -ou_cap, ou_cap))
 
@@ -486,7 +546,7 @@ class VariationInjector:
             zone_top_px = 0.0
             zone_bot_px = 0.0
         else:
-            zone_ratio = 0.032 if self._style_name == "neat" else 0.072 if self._style_name == "messy" else 0.052
+            zone_ratio = self._zone_ratio
             char_zone_mul = 1.0 if (char is None or char in _TAILED_OR_TALL) else 0.55
             max_zone = max(2.8, font_size * 0.075)
             zone_amp = float(np.clip(font_size * zone_ratio * char_zone_mul, 0.0, max_zone)) * c

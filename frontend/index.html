@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=21" />
+  <link rel="stylesheet" href="/static/style.css?v=22" />
 </head>
 <body>
   <header class="topbar">
@@ -859,6 +859,43 @@
     </div>
   </div>
 
+  <!-- Modal Floating Font Lainnya (macOS Draggable Window) -->
+  <div id="more-fonts-modal" class="floating-window-layer hidden" role="dialog" aria-modal="false" aria-labelledby="more-fonts-title">
+    <div class="modal-card about-modal-card more-fonts-card" id="more-fonts-card">
+      <div class="macos-titlebar more-fonts-titlebar" id="more-fonts-titlebar">
+        <div class="macos-traffic" role="group" aria-label="Kontrol jendela font">
+          <button type="button" id="more-fonts-btn-close" class="mac-dot mac-red" title="Tutup jendela" aria-label="Tutup jendela">
+            <svg width="7" height="7" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M2 2l6 6M8 2L2 8" stroke-linecap="round" />
+            </svg>
+          </button>
+          <button type="button" id="more-fonts-btn-min" class="mac-dot mac-yellow" title="Tampilan ringkas" aria-label="Tampilan ringkas">
+            <svg width="7" height="7" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M2 5h6" stroke-linecap="round" />
+            </svg>
+          </button>
+          <button type="button" id="more-fonts-btn-max" class="mac-dot mac-green" title="Perluas lebar jendela" aria-label="Perluas lebar jendela">
+            <svg width="7" height="7" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M2 5h6M5 2v6" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+        <span class="macos-window-title" id="more-fonts-title">Gaya Tulisan Lainnya</span>
+        <span class="more-drag-pill" title="Seret ke kiri atau kanan" aria-hidden="true">Seret ↔</span>
+      </div>
+
+      <div class="more-fonts-body" id="more-fonts-body">
+        <div class="style-grid more-fonts-grid" id="more-styles-grid">
+          <!-- Diisi otomatis dari /api/styles (category === 'more') -->
+        </div>
+      </div>
+
+      <div class="modal-footer about-footer">
+        <span class="modal-foot-note">Geser bilah judul ke kiri atau kanan untuk melihat hasil di sisi kanan · <kbd class="inline-kbd">Esc</kbd> untuk tutup</span>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal Error / Peringatan Umum -->
   <div id="alert-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="alert-modal-title">
     <div class="modal-card modal-card-alert">
@@ -893,6 +930,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=21"></script>
+  <script src="/static/app.js?v=23"></script>
 </body>
 </html>

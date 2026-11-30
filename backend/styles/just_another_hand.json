@@ -1,0 +1,37 @@
+{
+  "name": "Just Another Hand",
+  "category": "more",
+  "description": "Tulisan tinggi ramping dan rapat ala catatan kuliah cepat",
+  "variation_level": "high",
+  "seed_intensity": 1.06,
+  "font_file": "fonts/More/JustAnotherHand-Regular.ttf",
+
+  "variation": {
+    "rotation_range": [-7, 7],
+    "baseline_drift_range": [-0.065, 0.065],
+    "size_variation": 0.10,
+    "aspect_jitter": 0.09,
+    "shear_range": [-0.09, 0.07],
+    "ink_opacity_range": [0.85, 1.0],
+    "char_x_jitter": 0.55,
+    "elastic_warp": 0.032,
+    "roughness": 0.22,
+    "char_spacing_variation": 0.07,
+    "word_spacing_variation": 0.10,
+    "ou_sigma_ratio": 0.031,
+    "zone_ratio": 0.052
+  },
+
+  "ink": {
+    "color": [16, 14, 82],
+    "opacity": 0.95
+  },
+
+  "layout": {
+    "font_size_ratio": 0.72,
+    "line_padding_top": 0.05,
+    "char_spacing_extra": 2,
+    "word_spacing_extra": 6,
+    "cursive_flow": true
+  }
+}

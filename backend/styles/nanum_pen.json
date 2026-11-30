@@ -1,0 +1,36 @@
+{
+  "name": "Nanum Pen",
+  "category": "more",
+  "description": "Tulisan kuas pena cepat yang dinamis dan penuh karakter",
+  "variation_level": "very_high",
+  "seed_intensity": 1.20,
+  "font_file": "fonts/More/NanumPenScript-Regular.ttf",
+
+  "variation": {
+    "rotation_range": [-9, 9],
+    "baseline_drift_range": [-0.085, 0.085],
+    "size_variation": 0.13,
+    "aspect_jitter": 0.11,
+    "shear_range": [-0.10, 0.10],
+    "ink_opacity_range": [0.80, 1.0],
+    "char_x_jitter": 0.75,
+    "elastic_warp": 0.038,
+    "roughness": 0.28,
+    "char_spacing_variation": 0.09,
+    "word_spacing_variation": 0.12,
+    "ou_sigma_ratio": 0.038,
+    "zone_ratio": 0.062
+  },
+
+  "ink": {
+    "color": [20, 16, 72],
+    "opacity": 0.93
+  },
+
+  "layout": {
+    "font_size_ratio": 0.71,
+    "line_padding_top": 0.05,
+    "char_spacing_extra": 1,
+    "word_spacing_extra": 4
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "Indie Flower",
+  "category": "more",
+  "description": "Tulisan ringan membulat dan kasual khas catatan harian",
+  "variation_level": "high",
+  "seed_intensity": 1.12,
+  "font_file": "fonts/More/IndieFlower-Regular.ttf",
+
+  "variation": {
+    "rotation_range": [-8, 8],
+    "baseline_drift_range": [-0.075, 0.075],
+    "size_variation": 0.12,
+    "aspect_jitter": 0.10,
+    "shear_range": [-0.09, 0.09],
+    "ink_opacity_range": [0.84, 1.0],
+    "char_x_jitter": 0.65,
+    "elastic_warp": 0.034,
+    "roughness": 0.24,
+    "char_spacing_variation": 0.08,
+    "word_spacing_variation": 0.10,
+    "ou_sigma_ratio": 0.033,
+    "zone_ratio": 0.055
+  },
+
+  "ink": {
+    "color": [18, 16, 78],
+    "opacity": 0.94
+  },
+
+  "layout": {
+    "font_size_ratio": 0.73,
+    "line_padding_top": 0.05,
+    "char_spacing_extra": 0,
+    "word_spacing_extra": 4
+  }
+}
+

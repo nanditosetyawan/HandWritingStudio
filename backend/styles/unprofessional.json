@@ -1,0 +1,36 @@
+{
+  "name": "Unprofessional",
+  "category": "primary",
+  "description": "Tulisan tangan santai apa adanya dengan karakter huruf tidak seragam",
+  "variation_level": "very_high",
+  "seed_intensity": 1.24,
+  "font_file": "fonts/Unprofessional.ttf",
+
+  "variation": {
+    "rotation_range": [-10, 10],
+    "baseline_drift_range": [-0.09, 0.09],
+    "size_variation": 0.14,
+    "aspect_jitter": 0.12,
+    "shear_range": [-0.11, 0.11],
+    "ink_opacity_range": [0.80, 1.0],
+    "char_x_jitter": 0.85,
+    "elastic_warp": 0.044,
+    "roughness": 0.30,
+    "char_spacing_variation": 0.10,
+    "word_spacing_variation": 0.12,
+    "ou_sigma_ratio": 0.040,
+    "zone_ratio": 0.066
+  },
+
+  "ink": {
+    "color": [22, 18, 72],
+    "opacity": 0.93
+  },
+
+  "layout": {
+    "font_size_ratio": 0.66,
+    "line_padding_top": 0.05,
+    "char_spacing_extra": 1,
+    "word_spacing_extra": 3
+  }
+}

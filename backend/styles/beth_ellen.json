@@ -1,0 +1,36 @@
+{
+  "name": "Beth Ellen",
+  "category": "more",
+  "description": "Tulisan sambung artistik berayun panjang dan ekspresif",
+  "variation_level": "high",
+  "seed_intensity": 1.02,
+  "font_file": "fonts/More/BethEllen-Regular.ttf",
+
+  "variation": {
+    "rotation_range": [-6, 6],
+    "baseline_drift_range": [-0.065, 0.065],
+    "size_variation": 0.10,
+    "aspect_jitter": 0.08,
+    "shear_range": [-0.09, 0.04],
+    "ink_opacity_range": [0.85, 1.0],
+    "char_x_jitter": 0.5,
+    "elastic_warp": 0.030,
+    "roughness": 0.20,
+    "char_spacing_variation": 0.07,
+    "word_spacing_variation": 0.09,
+    "ou_sigma_ratio": 0.030,
+    "zone_ratio": 0.050
+  },
+
+  "ink": {
+    "color": [18, 14, 80],
+    "opacity": 0.95
+  },
+
+  "layout": {
+    "font_size_ratio": 0.80,
+    "line_padding_top": 0.04,
+    "char_spacing_extra": 1,
+    "word_spacing_extra": 3
+  }
+}
