@@ -21,6 +21,7 @@ from line_detector import detect_lines, annotate_lines, LineRegion
 from style_manager import load_style
 from variation_injector import pick_filtered_seed
 from handwriting_engine import render_text_to_lines
+from table_renderer import VALID_TABLE_BORDERS
 from composer import (
     compose,
     compose_preview,
@@ -302,6 +303,10 @@ def detect_only(
     }
 
 
+def _count_rendered_lines(rendered_lines: list) -> int:
+    return sum(int(getattr(it[0], "lines_span", 1)) for it in rendered_lines)
+
+
 def _get_or_render_canonical_lines(
     cached: dict,
     text: str,
@@ -311,6 +316,7 @@ def _get_or_render_canonical_lines(
     eff_start: int,
     ink_weight: str,
     clamped_chaos: float,
+    table_border: str = "grid",
 ) -> list:
     """
     Render tulisan pada koordinat kanonik `cached['line_regions']` dengan parameter
@@ -318,7 +324,8 @@ def _get_or_render_canonical_lines(
     """
     safe_text = (text or "")[:MAX_TEXT_CHARS]
     norm_seed = int(seed) if seed is not None else None
-    render_key = (safe_text, style_name, ink_color_hex, norm_seed, eff_start, ink_weight, clamped_chaos)
+    eff_border = table_border if table_border in VALID_TABLE_BORDERS else "grid"
+    render_key = (safe_text, style_name, ink_color_hex, norm_seed, eff_start, ink_weight, clamped_chaos, eff_border)
     with _CACHE_LOCK:
         cached_hit = cached.get("_last_live_key") == render_key and cached.get("_last_live_lines") is not None
         cached_lines = cached["_last_live_lines"] if cached_hit else None
@@ -339,6 +346,7 @@ def _get_or_render_canonical_lines(
             ink_weight=ink_weight,
             supersample=_CANONICAL_SUPERSAMPLE,
             chaos=clamped_chaos,
+            table_border=eff_border,
         )
     else:
         rendered_lines = []
@@ -364,6 +372,7 @@ def render_live(
     filter_brightness: float = 0.0,
     filter_shadows: float = 0.0,
     filter_saturation: float = 0.0,
+    table_border: str = "grid",
 ) -> dict:
     """Render live cepat menggunakan kanvas kanonik & cache baris tulisan (preview == export)."""
     cached = _cache_get(paper_id)
@@ -379,6 +388,7 @@ def render_live(
     )
     clamped_chaos = _safe_unit(chaos, 0.25, 1.0, 1.0)
     eff_filter = paper_filter if paper_filter in VALID_FILTERS else "none"
+    eff_border = table_border if table_border in VALID_TABLE_BORDERS else "grid"
     eff_opacity = _safe_unit(filter_opacity, 0.0, 1.0, 1.0)
     eff_contrast = _safe_unit(filter_contrast, -1.0, 1.0, 0.0)
     eff_brightness = _safe_unit(filter_brightness, -1.0, 1.0, 0.0)
@@ -394,6 +404,7 @@ def render_live(
         eff_start=eff_start,
         ink_weight=ink_weight,
         clamped_chaos=clamped_chaos,
+        table_border=eff_border,
     )
 
     base_pil = cached.get("warped_pil")
@@ -415,7 +426,7 @@ def render_live(
     return {
         "preview_b64": preview_b64,
         "lines_detected": len(line_regions),
-        "lines_filled": len(rendered_lines),
+        "lines_filled": _count_rendered_lines(rendered_lines),
         "start_line": eff_start,
         "paper_confidence": cached["paper_confidence"],
         "paper_method": cached["paper_method"],
@@ -425,6 +436,7 @@ def render_live(
         "chaos": clamped_chaos,
         "paper_filter": eff_filter,
         "filter_opacity": eff_opacity,
+        "table_border": eff_border,
     }
 
 
@@ -447,6 +459,7 @@ def _render_fullres_page_image(
     filter_shadows: float = 0.0,
     filter_saturation: float = 0.0,
     crop_paper: bool = True,
+    table_border: str = "grid",
 ) -> dict:
     """Siapkan komposisi RGB resolusi penuh beserta metadata untuk satu halaman."""
     cached = _cache_get(paper_id) if paper_id else None
@@ -491,6 +504,7 @@ def _render_fullres_page_image(
         eff_start=eff_start,
         ink_weight=ink_weight,
         clamped_chaos=clamped_chaos,
+        table_border=table_border,
     )
 
     filtered_warped = apply_paper_filter(
@@ -542,6 +556,7 @@ def run(
     filter_saturation: float = 0.0,
     watermark: bool = False,
     crop_paper: bool = True,
+    table_border: str = "grid",
     progress_cb: Optional[Callable[[dict], None]] = None,
 ) -> dict:
     """Export hasil full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
@@ -564,6 +579,7 @@ def run(
         filter_shadows=filter_shadows,
         filter_saturation=filter_saturation,
         crop_paper=bool(crop_paper),
+        table_border=table_border,
     )
     cached = page_data["cached"]
     line_regions = page_data["line_regions"]
@@ -591,7 +607,7 @@ def run(
         "output_zip_path": str(zip_path) if zip_path else None,
         "preview_b64": preview_b64,
         "lines_detected": len(line_regions),
-        "lines_filled": len(rendered_lines),
+        "lines_filled": _count_rendered_lines(rendered_lines),
         "start_line": page_data["eff_start"],
         "paper_confidence": cached["paper_confidence"],
         "paper_method": cached["paper_method"],
@@ -667,6 +683,7 @@ def run_batch(
             filter_shadows=float(cfg.get("filter_shadows", 0.0)),
             filter_saturation=float(cfg.get("filter_saturation", 0.0)),
             crop_paper=crop_val,
+            table_border=str(cfg.get("table_border") or "grid"),
         )
         rgb_img = _build_composited_image(
             page_data["filtered_warped"],

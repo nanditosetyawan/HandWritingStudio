@@ -1,0 +1,255 @@
+"""
+table_parser.py
+---------------
+Parser dokumen campuran untuk memisahkan paragraf teks biasa (`TextBlock`)
+dan blok tabel (`TableBlock`) dari input user.
+
+Format tabel yang dikenali otomatis:
+  1. Markdown Pipe Table (dengan atau tanpa baris pemisah `|---|---|`)
+     Contoh hasil copy-paste ChatGPT, Gemini, Claude, Notion, atau Smart Paste.
+  2. Tab-Separated Table (TSV) — minimal 2 baris berturut-turut bertab konsisten
+     (hasil copy-paste langsung dari Word, Excel, Google Sheets, atau tabel web).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import List, Optional, Tuple, Union
+
+
+_MD_SEP_CELL_RE = re.compile(r"^:?-{2,}:?$")
+
+
+@dataclass
+class TextBlock:
+    lines: List[str] = field(default_factory=list)
+
+
+@dataclass
+class TableBlock:
+    headers: List[str] = field(default_factory=list)
+    rows: List[List[str]] = field(default_factory=list)
+    has_header: bool = True
+
+    @property
+    def num_cols(self) -> int:
+        if self.headers:
+            return len(self.headers)
+        return max((len(r) for r in self.rows), default=0)
+
+    def all_rows(self) -> List[Tuple[List[str], bool]]:
+        """Return list of (cells, is_header) in render order."""
+        out: List[Tuple[List[str], bool]] = []
+        if self.has_header and self.headers:
+            out.append((self.headers, True))
+        for r in self.rows:
+            out.append((r, False))
+        return out
+
+
+DocBlock = Union[TextBlock, TableBlock]
+
+
+def _split_pipe_cells(line: str) -> Optional[List[str]]:
+    """
+    Pecah baris Markdown pipe menjadi list sel.
+    Return None jika baris bukan kandidat baris tabel pipe.
+    """
+    s = line.strip()
+    if not s or "|" not in s:
+        return None
+
+    # Pisahkan berdasarkan `|` yang tidak di-escape (`\|`)
+    cells: List[str] = []
+    buf: List[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "\\" and i + 1 < n and s[i + 1] == "|":
+            buf.append("|")
+            i += 2
+            continue
+        if ch == "|":
+            cells.append("".join(buf).strip())
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    cells.append("".join(buf).strip())
+
+    # Buang elemen kosong akibat leading/trailing pipe `| a | b |`
+    if s.startswith("|") and cells and cells[0] == "":
+        cells = cells[1:]
+    if s.endswith("|") and cells and cells[-1] == "":
+        cells = cells[:-1]
+
+    if len(cells) < 2:
+        return None
+    return cells
+
+
+def _is_md_separator(cells: List[str]) -> bool:
+    """True jika seluruh sel adalah pemisah Markdown (`---`, `:---:`, `---:`)."""
+    if len(cells) < 2:
+        return False
+    return all(bool(_MD_SEP_CELL_RE.fullmatch(c.replace(" ", ""))) for c in cells)
+
+
+def _split_tsv_cells(line: str) -> Optional[List[str]]:
+    """Pecah baris bertab menjadi list sel jika minimal 2 kolom."""
+    if "\t" not in line:
+        return None
+    parts = [p.strip() for p in line.split("\t")]
+    if len(parts) < 2 or not any(parts):
+        return None
+    return parts
+
+
+def _normalize_table(raw_rows: List[List[str]], has_sep_after_first: bool) -> TableBlock:
+    """Samakan jumlah kolom semua baris dan pisahkan header + data rows."""
+    # Tentukan jumlah kolom target (maksimum yang masuk akal, batas 8 kolom agar terbaca di kertas)
+    col_counts = [len(r) for r in raw_rows]
+    target_cols = min(max(col_counts), 8)
+
+    norm_rows: List[List[str]] = []
+    for r in raw_rows:
+        if len(r) < target_cols:
+            norm_rows.append(r + [""] * (target_cols - len(r)))
+        elif len(r) > target_cols:
+            # Gabungkan sisa sel ke kolom terakhir agar teks tidak hilang
+            merged = r[: target_cols - 1] + [" ".join(x for x in r[target_cols - 1 :] if x)]
+            norm_rows.append(merged)
+        else:
+            norm_rows.append(list(r))
+
+    if not norm_rows:
+        return TableBlock()
+
+    if has_sep_after_first or len(norm_rows) >= 2:
+        return TableBlock(
+            headers=norm_rows[0],
+            rows=norm_rows[1:],
+            has_header=True,
+        )
+    return TableBlock(headers=[], rows=norm_rows, has_header=False)
+
+
+def _try_consume_pipe_table(lines: List[str], start: int) -> Optional[Tuple[TableBlock, int]]:
+    """Coba konsumsi blok tabel Markdown pipe mulai dari indeks `start`."""
+    first_cells = _split_pipe_cells(lines[start])
+    if first_cells is None or _is_md_separator(first_cells):
+        return None
+
+    collected: List[List[str]] = [first_cells]
+    has_sep = False
+    idx = start + 1
+    n = len(lines)
+
+    if idx < n:
+        second_cells = _split_pipe_cells(lines[idx])
+        if second_cells is None:
+            return None
+        if _is_md_separator(second_cells):
+            has_sep = True
+            idx += 1
+        else:
+            # Tanpa separator: mensyaratkan jumlah kolom konsisten (±1) agar prose biasa tidak salah deteksi
+            if abs(len(second_cells) - len(first_cells)) > 1:
+                return None
+            collected.append(second_cells)
+            idx += 1
+    else:
+        return None
+
+    while idx < n:
+        cells = _split_pipe_cells(lines[idx])
+        if cells is None:
+            break
+        if _is_md_separator(cells):
+            idx += 1
+            continue
+        collected.append(cells)
+        idx += 1
+
+    # Harus ada minimal 2 baris (atau 1 header + separator)
+    if not has_sep and len(collected) < 2:
+        return None
+    if has_sep and len(collected) < 1:
+        return None
+
+    return _normalize_table(collected, has_sep_after_first=has_sep), idx
+
+
+def _try_consume_tsv_table(lines: List[str], start: int) -> Optional[Tuple[TableBlock, int]]:
+    """Coba konsumsi blok tabel bertab (TSV) mulai dari indeks `start`."""
+    first_cells = _split_tsv_cells(lines[start])
+    if first_cells is None:
+        return None
+
+    collected: List[List[str]] = [first_cells]
+    base_cols = len(first_cells)
+    idx = start + 1
+    n = len(lines)
+
+    while idx < n:
+        cells = _split_tsv_cells(lines[idx])
+        if cells is None:
+            break
+        if abs(len(cells) - base_cols) > 1:
+            break
+        collected.append(cells)
+        idx += 1
+
+    if len(collected) < 2:
+        return None
+
+    return _normalize_table(collected, has_sep_after_first=False), idx
+
+
+def parse_document_blocks(text: str) -> List[DocBlock]:
+    """
+    Ubah teks input mentah menjadi urutan `TextBlock` dan `TableBlock`.
+    Jika tidak ada tabel, mengembalikan satu `TextBlock` berisi seluruh baris asli.
+    """
+    if not text:
+        return []
+
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    blocks: List[DocBlock] = []
+    text_buf: List[str] = []
+
+    def _flush_text() -> None:
+        nonlocal text_buf
+        if text_buf:
+            blocks.append(TextBlock(lines=text_buf))
+            text_buf = []
+
+    i = 0
+    n = len(lines)
+    while i < n:
+        res = _try_consume_pipe_table(lines, i)
+        if res is None:
+            res = _try_consume_tsv_table(lines, i)
+
+        if res is not None:
+            tbl, next_i = res
+            _flush_text()
+            blocks.append(tbl)
+            i = next_i
+            continue
+
+        text_buf.append(lines[i])
+        i += 1
+
+    _flush_text()
+    return blocks
+
+
+def has_table_blocks(text: str) -> bool:
+    """Cek cepat apakah teks mengandung minimal 1 blok tabel valid."""
+    if not text or ("|" not in text and "\t" not in text):
+        return False
+    return any(isinstance(b, TableBlock) for b in parse_document_blocks(text))

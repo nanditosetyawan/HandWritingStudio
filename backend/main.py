@@ -221,12 +221,15 @@ async def render_live_endpoint(
     filter_brightness: float = Form(0.0),
     filter_shadows: float = Form(0.0),
     filter_saturation: float = Form(0.0),
+    table_border: str = Form("grid"),
 ):
     """Render live cepat saat user mengetik (tanpa re-upload / tulis disk)."""
     if ink_weight not in ("thin", "normal", "bold"):
         raise HTTPException(400, "ink_weight harus 'thin', 'normal', atau 'bold'.")
     if paper_filter not in pipeline.VALID_FILTERS:
         raise HTTPException(400, "Preset filter tidak valid.")
+    if table_border not in pipeline.VALID_TABLE_BORDERS:
+        raise HTTPException(400, "table_border harus 'grid', 'minimal', atau 'none'.")
     _validate_text_length(text)
     try:
         pipeline._hex_to_rgb(ink_color)
@@ -257,6 +260,7 @@ async def render_live_endpoint(
             filter_brightness=clamped_brightness,
             filter_shadows=clamped_shadows,
             filter_saturation=clamped_saturation,
+            table_border=table_border,
         )
         return JSONResponse(content=result)
     except NotAPaperError as e:
@@ -320,6 +324,7 @@ async def _prepare_single_kwargs(
     filter_saturation: float,
     watermark: str,
     crop_paper: str = "true",
+    table_border: str = "grid",
 ) -> dict:
     watermark_on = _parse_bool_flag(watermark, False)
     crop_on = _parse_bool_flag(crop_paper, True)
@@ -327,6 +332,8 @@ async def _prepare_single_kwargs(
         raise HTTPException(400, "ink_weight harus 'thin', 'normal', atau 'bold'.")
     if paper_filter not in pipeline.VALID_FILTERS:
         raise HTTPException(400, "Preset filter tidak valid.")
+    if table_border not in pipeline.VALID_TABLE_BORDERS:
+        raise HTTPException(400, "table_border harus 'grid', 'minimal', atau 'none'.")
     _validate_text_length(text)
 
     image_bytes = None
@@ -375,6 +382,7 @@ async def _prepare_single_kwargs(
         "filter_saturation": pipeline._safe_unit(filter_saturation, -1.0, 1.0, 0.0),
         "watermark": watermark_on,
         "crop_paper": crop_on,
+        "table_border": table_border,
     }
 
 
@@ -428,6 +436,9 @@ async def _prepare_batch_kwargs(request: Request) -> dict:
         p_filter = str(cfg.get("paper_filter") or "none")
         if p_filter not in pipeline.VALID_FILTERS:
             raise HTTPException(400, f"Filter halaman ke-{idx + 1} tidak valid.")
+        t_border = str(cfg.get("table_border") or "grid")
+        if t_border not in pipeline.VALID_TABLE_BORDERS:
+            raise HTTPException(400, f"Gaya garis tabel halaman ke-{idx + 1} tidak valid.")
         try:
             pipeline._hex_to_rgb(str(cfg.get("ink_color") or "#141450"))
         except Exception:
@@ -518,6 +529,7 @@ async def render_handwriting(
     filter_saturation: float = Form(0.0),
     watermark: str = Form("false"),
     crop_paper: str = Form("true"),
+    table_border: str = Form("grid"),
 ):
     """Export full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
     kwargs = await _prepare_single_kwargs(
@@ -541,6 +553,7 @@ async def render_handwriting(
         filter_saturation=filter_saturation,
         watermark=watermark,
         crop_paper=crop_paper,
+        table_border=table_border,
     )
 
     try:
@@ -582,6 +595,7 @@ async def render_handwriting_stream(
     filter_saturation: float = Form(0.0),
     watermark: str = Form("false"),
     crop_paper: str = Form("true"),
+    table_border: str = Form("grid"),
 ):
     """Export tunggal dengan stream progres NDJSON realtime."""
     kwargs = await _prepare_single_kwargs(
@@ -605,6 +619,7 @@ async def render_handwriting_stream(
         filter_saturation=filter_saturation,
         watermark=watermark,
         crop_paper=crop_paper,
+        table_border=table_border,
     )
     return _stream_ndjson_export(
         lambda cb: _format_single_result(pipeline.run(progress_cb=cb, **kwargs))

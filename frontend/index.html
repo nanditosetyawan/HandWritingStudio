@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=28" />
+  <link rel="stylesheet" href="/static/style.css?v=30" />
 </head>
 <body>
   <!-- Splash Loading Screen (Monochrome White & Black) -->
@@ -198,14 +198,55 @@
               <div class="field-group">
                 <div class="row-between">
                   <label class="field-label" for="text-input">2. Teks <span id="live-label" class="live-label hidden">LIVE REALTIME</span></label>
-                  <span class="hint" id="line-count">0 baris</span>
+                  <div class="text-head-actions">
+                    <button
+                      type="button"
+                      id="btn-open-table-inline"
+                      class="btn-table-chip"
+                      title="Tempel atau susun tabel (ChatGPT / Gemini / Word / Excel)"
+                    >
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+                        <path d="M2 6.2h12M6.2 6.2v7.3M10.2 6.2v7.3" />
+                      </svg>
+                      <span>+ Tabel</span>
+                    </button>
+                    <span class="hint" id="line-count">0 baris</span>
+                  </div>
                 </div>
-                <textarea
-                  id="text-input"
-                  rows="6"
-                  maxlength="15000"
-                  placeholder="Ketik di sini — setiap huruf langsung muncul realtime di kertas..."
-                ></textarea>
+                <div class="textarea-wrap">
+                  <textarea
+                    id="text-input"
+                    rows="6"
+                    maxlength="15000"
+                    placeholder="Ketik atau tempel teks/tabel dari ChatGPT &amp; Gemini — langsung muncul realtime di kertas..."
+                  ></textarea>
+                  <button
+                    type="button"
+                    id="btn-expand-text"
+                    class="textarea-expand-btn"
+                    title="Perbesar editor teks"
+                    aria-label="Perbesar editor teks"
+                  >
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true">
+                      <path d="M9.5 2.5h4v4M13.5 2.5L8.8 7.2M6.5 13.5h-4v-4M2.5 13.5l4.7-4.7" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
+                </div>
+                <div id="table-detected-bar" class="table-detected-bar hidden">
+                  <span class="table-detected-info">
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                      <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+                      <path d="M2 6.2h12M6.2 6.2v7.3M10.2 6.2v7.3" />
+                    </svg>
+                    <span id="table-detected-label">Tabel terdeteksi</span>
+                  </span>
+                  <div class="pill-group table-border-group" id="table-border-group" role="group" aria-label="Gaya garis tabel">
+                    <button type="button" class="pill active" data-table-border="grid" title="Garis kotak penuh mengikuti pena font">Penuh</button>
+                    <button type="button" class="pill" data-table-border="minimal" title="Garis vertikal kolom &amp; bawah header saja">Minimal</button>
+                    <button type="button" class="pill" data-table-border="none" title="Tanpa garis tabel (hanya tata letak kolom)">Tanpa</button>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -549,7 +590,10 @@
             <button type="button" class="tab" data-tab="paper">Deteksi Kertas</button>
           </div>
           <div class="preview-actions">
-            <span id="live-badge" class="live-badge hidden">Menyinkronkan...</span>
+            <span id="live-badge" class="live-badge hidden">
+              <span class="spinner-sm" aria-hidden="true"></span>
+              <span>Menyinkronkan...</span>
+            </span>
             <button type="button" id="btn-reload-preview" class="btn-outline btn-sm btn-icon" title="Muat ulang hasil / deteksi" disabled>
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
                 <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6" stroke-linecap="round" />
@@ -561,14 +605,17 @@
         </div>
 
         <div class="preview-stage" id="preview-stage">
+          <div id="preview-progress" class="preview-progress hidden" aria-hidden="true">
+            <div class="preview-progress-bar"></div>
+          </div>
           <div class="empty-state" id="empty-state">
             <p>Upload gambar kertas untuk memulai.</p>
             <span>Setelah kertas terbaca, setiap ketikan, gaya, ketebalan, warna, &amp; seed berubah realtime di sini.</span>
           </div>
           <img id="preview-img" class="hidden" alt="Preview" />
-          <div id="loading-overlay" class="loading-overlay hidden">
+          <div id="loading-overlay" class="loading-overlay hidden" role="status" aria-live="polite">
             <div class="spinner"></div>
-            <span>Mendeteksi kertas &amp; garis...</span>
+            <span id="loading-overlay-text">Mendeteksi kertas &amp; garis...</span>
           </div>
         </div>
 
@@ -1035,6 +1082,120 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=28"></script>
+  <!-- Modal Popup Editor Teks -->
+  <div id="text-editor-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="text-editor-title">
+    <div class="modal-card text-editor-card">
+      <div class="modal-header">
+        <div>
+          <span class="modal-kicker">EDITOR TEKS</span>
+          <h2 id="text-editor-title">Tulis dengan Leluasa</h2>
+          <p class="text-editor-sub">Pratinjau kertas otomatis diperbarui saat Anda mengetik · <kbd class="inline-kbd">Ctrl</kbd>+<kbd class="inline-kbd">Enter</kbd> selesai</p>
+        </div>
+        <button type="button" id="btn-close-text-editor" class="modal-close" title="Perkecil kembali (Esc)" aria-label="Tutup editor teks">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <path d="M6.5 2.5v4h-4M6.5 6.5L2 2M9.5 13.5v-4h4M9.5 9.5L14 14" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="text-editor-body">
+        <textarea
+          id="text-editor-textarea"
+          class="text-editor-textarea"
+          maxlength="15000"
+          placeholder="Ketik atau tempel teks di sini — setiap perubahan langsung tersinkron ke kertas..."
+        ></textarea>
+      </div>
+
+      <div class="modal-footer text-editor-footer">
+        <div class="text-editor-meta">
+          <span id="text-editor-lines">0 baris</span>
+          <span class="meta-dot" aria-hidden="true">·</span>
+          <span id="text-editor-chars" class="text-editor-chars">0 / 15.000 karakter</span>
+          <span id="text-editor-sync" class="editor-sync-badge hidden">
+            <span class="spinner-sm" aria-hidden="true"></span>
+            <span>Menyinkronkan...</span>
+          </span>
+        </div>
+        <div class="text-editor-actions">
+          <button type="button" id="btn-open-table-popup" class="btn-outline btn-icon" title="Tempel atau susun tabel ke posisi kursor">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+              <path d="M2 6.2h12M6.2 6.2v7.3M10.2 6.2v7.3" />
+            </svg>
+            <span>+ Tabel</span>
+          </button>
+          <button type="button" id="btn-clear-text-editor" class="btn-outline btn-danger-outline" disabled>Bersihkan</button>
+          <button type="button" id="btn-done-text-editor" class="btn-primary modal-cta">Selesai</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Bantu Tabel (Smart Paste + Grid Editor Cepat) -->
+  <div id="table-builder-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="table-builder-title">
+    <div class="modal-card table-builder-card">
+      <div class="modal-header">
+        <div>
+          <span class="modal-kicker">BANTU TABEL</span>
+          <h2 id="table-builder-title">Tempel atau Susun Tabel</h2>
+          <p class="text-editor-sub">Salin tabel dari ChatGPT, Gemini, Word, atau Excel lalu tempel (<kbd class="inline-kbd">Ctrl</kbd>+<kbd class="inline-kbd">V</kbd>) di kotak bawah</p>
+        </div>
+        <button type="button" id="btn-close-table-modal" class="modal-close" aria-label="Tutup bantu tabel">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <path d="M3.5 3.5L12.5 12.5M12.5 3.5L3.5 12.5" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="table-builder-body">
+        <div class="table-paste-box">
+          <textarea
+            id="table-paste-input"
+            class="table-paste-input"
+            rows="2"
+            placeholder="Klik di sini lalu tekan Ctrl+V untuk menempel tabel dari ChatGPT / Gemini / Word / Excel — otomatis terpecah rapi ke kolom di bawah..."
+          ></textarea>
+          <span id="table-paste-status" class="table-paste-status hidden"></span>
+        </div>
+
+        <div class="table-toolbar">
+          <div class="table-toolbar-group">
+            <button type="button" id="btn-tbl-add-row" class="btn-outline btn-sm">+ Baris</button>
+            <button type="button" id="btn-tbl-del-row" class="btn-outline btn-sm">− Baris</button>
+            <button type="button" id="btn-tbl-add-col" class="btn-outline btn-sm">+ Kolom</button>
+            <button type="button" id="btn-tbl-del-col" class="btn-outline btn-sm">− Kolom</button>
+          </div>
+          <div class="table-toolbar-right">
+            <span id="table-builder-dim" class="more-count-pill">3 kolom × 3 baris</span>
+            <button type="button" id="btn-tbl-reset" class="btn-outline btn-sm">Reset</button>
+          </div>
+        </div>
+
+        <div class="table-grid-scroll">
+          <table id="table-builder-grid" class="table-builder-grid">
+            <!-- Diisi dinamis oleh JS -->
+          </table>
+        </div>
+      </div>
+
+      <div class="modal-footer text-editor-footer">
+        <div class="table-modal-border-wrap">
+          <span class="hint">Garis tabel:</span>
+          <div class="pill-group table-border-group" id="table-modal-border-group" role="group" aria-label="Gaya garis tabel">
+            <button type="button" class="pill active" data-table-border="grid">Penuh</button>
+            <button type="button" class="pill" data-table-border="minimal">Minimal</button>
+            <button type="button" class="pill" data-table-border="none">Tanpa</button>
+          </div>
+        </div>
+        <div class="text-editor-actions">
+          <button type="button" id="btn-cancel-table-modal" class="btn-outline">Batal</button>
+          <button type="button" id="btn-insert-table" class="btn-primary modal-cta">Sisipkan ke Teks</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=30"></script>
 </body>
 </html>

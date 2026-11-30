@@ -21,6 +21,8 @@ from typing import List, Tuple, Optional
 
 from variation_injector import VariationInjector, WordPose, apply_variation_to_image, CharVariation
 from style_manager import resolve_font_path
+from table_parser import TableBlock, TextBlock, parse_document_blocks
+from table_renderer import render_table_block
 
 
 @lru_cache(maxsize=48)
@@ -364,10 +366,11 @@ def render_text_to_lines(
     ink_weight: str = "normal",
     supersample: int = 4,
     chaos: float = 1.0,
+    table_border: str = "grid",
 ) -> List[Tuple[object, Image.Image, int]]:
     """
-    Render teks mulai dari baris ke-`start_line` (1-based) dengan wrapping
-    presisi berdasarkan lebar kata ter-render aktual hingga tepi kanan kertas.
+    Render teks (termasuk blok tabel Markdown/TSV jika ada) mulai dari baris ke-`start_line`
+    (1-based) dengan wrapping presisi berdasarkan lebar kata ter-render aktual hingga tepi kanan kertas.
     """
     if not line_regions:
         return []
@@ -389,75 +392,100 @@ def render_text_to_lines(
     word_extra = layout.get("word_spacing_extra", 4)
     w_var = float(var_params.get("word_spacing_variation", 0.10))
 
-    raw_paragraphs = text.replace("\r\n", "\n").split("\n")
+    blocks = parse_document_blocks(text)
     results: List[Tuple[object, Image.Image, int]] = []
     reg_idx = 0
 
-    for para in raw_paragraphs:
+    for block in blocks:
         if reg_idx >= len(writable_regions):
             break
 
-        words = [
-            chunk
-            for raw in para.split()
-            for chunk in (
-                [raw[i:i + 120] for i in range(0, len(raw), 120)]
-                if len(raw) > 120
-                else [raw]
+        if isinstance(block, TableBlock):
+            table_items, reg_idx = render_table_block(
+                table=block,
+                all_line_regions=line_regions,
+                writable_regions=writable_regions,
+                reg_idx=reg_idx,
+                style=style,
+                ink_color=ink_color,
+                injector=injector,
+                base_font_size=font_size,
+                supersample=supersample,
+                table_border=table_border,
+                load_font_fn=_load_font_cached,
+                measure_word_fn=_measure_word_glyphs,
             )
-        ]
-        if not words:
-            reg_idx += 1
+            results.extend(table_items)
             continue
 
-        placed_words: List[Tuple[float, List[dict]]] = []
-        x_cursor = injector.line_start_offset() if hasattr(injector, "line_start_offset") else 6.0
-        word_bias = injector.session.word_space_bias if hasattr(injector, "session") else 1.0
+        if not isinstance(block, TextBlock):
+            continue
 
-        for word in words:
+        for para in block.lines:
             if reg_idx >= len(writable_regions):
                 break
 
-            region = writable_regions[reg_idx]
-            line_w = max(region.x_end - region.x_start, 20)
-            right_limit = line_w - 6.0
+            words = [
+                chunk
+                for raw in para.split()
+                for chunk in (
+                    [raw[i:i + 120] for i in range(0, len(raw), 120)]
+                    if len(raw) > 120
+                    else [raw]
+                )
+            ]
+            if not words:
+                reg_idx += 1
+                continue
 
-            items, word_w = _measure_word_glyphs(
-                word, font, font_path_str, font_size, style, ink_color, injector, supersample
-            )
+            placed_words: List[Tuple[float, List[dict]]] = []
+            x_cursor = injector.line_start_offset() if hasattr(injector, "line_start_offset") else 6.0
+            word_bias = injector.session.word_space_bias if hasattr(injector, "session") else 1.0
 
-            if not placed_words:
-                placed_words.append((x_cursor, items))
-                x_cursor += word_w
-            else:
-                chaos_scale = float(getattr(injector, "chaos", 1.0))
-                jitter = injector.rng.uniform(-w_var * 0.6, w_var * 1.1) * chaos_scale
-                sp = max(space_w * word_bias * (1.0 + jitter) + word_extra, font_size * 0.34)
-                if x_cursor + sp + word_w <= right_limit:
-                    x_cursor += sp
+            for word in words:
+                if reg_idx >= len(writable_regions):
+                    break
+
+                region = writable_regions[reg_idx]
+                line_w = max(region.x_end - region.x_start, 20)
+                right_limit = line_w - 6.0
+
+                items, word_w = _measure_word_glyphs(
+                    word, font, font_path_str, font_size, style, ink_color, injector, supersample
+                )
+
+                if not placed_words:
                     placed_words.append((x_cursor, items))
                     x_cursor += word_w
                 else:
-                    rendered, y_top = _compose_line_from_words(
-                        placed_words, region, font_size, ink_color, injector
-                    )
-                    results.append((region, rendered, y_top))
-                    reg_idx += 1
+                    chaos_scale = float(getattr(injector, "chaos", 1.0))
+                    jitter = injector.rng.uniform(-w_var * 0.6, w_var * 1.1) * chaos_scale
+                    sp = max(space_w * word_bias * (1.0 + jitter) + word_extra, font_size * 0.34)
+                    if x_cursor + sp + word_w <= right_limit:
+                        x_cursor += sp
+                        placed_words.append((x_cursor, items))
+                        x_cursor += word_w
+                    else:
+                        rendered, y_top = _compose_line_from_words(
+                            placed_words, region, font_size, ink_color, injector
+                        )
+                        results.append((region, rendered, y_top))
+                        reg_idx += 1
 
-                    if reg_idx >= len(writable_regions):
-                        placed_words = []
-                        break
+                        if reg_idx >= len(writable_regions):
+                            placed_words = []
+                            break
 
-                    x_cursor = injector.line_start_offset() if hasattr(injector, "line_start_offset") else 6.0
-                    placed_words = [(x_cursor, items)]
-                    x_cursor += word_w
+                        x_cursor = injector.line_start_offset() if hasattr(injector, "line_start_offset") else 6.0
+                        placed_words = [(x_cursor, items)]
+                        x_cursor += word_w
 
-        if placed_words and reg_idx < len(writable_regions):
-            region = writable_regions[reg_idx]
-            rendered, y_top = _compose_line_from_words(
-                placed_words, region, font_size, ink_color, injector
-            )
-            results.append((region, rendered, y_top))
-            reg_idx += 1
+            if placed_words and reg_idx < len(writable_regions):
+                region = writable_regions[reg_idx]
+                rendered, y_top = _compose_line_from_words(
+                    placed_words, region, font_size, ink_color, injector
+                )
+                results.append((region, rendered, y_top))
+                reg_idx += 1
 
     return results

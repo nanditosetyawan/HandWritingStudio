@@ -1,4 +1,5 @@
 const MAX_PAGES = 25;
+const MAX_TEXT_CHARS = 15000;
 let pageUidSeq = 0;
 
 function defaultFilterState() {
@@ -38,6 +39,7 @@ function createBlankPage(defaultStyleName = "casual", sharedFilter = null) {
     styleName: defaultStyleName,
     inkWeight: "normal",
     inkColor: "#141450",
+    tableBorder: "grid",
     seedInput: "",
     implicitSeed: Math.floor(Math.random() * 999999),
     chaosAuto: true,
@@ -153,6 +155,34 @@ const els = {
   btnLineInc: document.getElementById("btn-line-inc"),
   btnDetect: document.getElementById("btn-detect"),
   textInput: document.getElementById("text-input"),
+  btnOpenTableInline: document.getElementById("btn-open-table-inline"),
+  btnOpenTablePopup: document.getElementById("btn-open-table-popup"),
+  tableDetectedBar: document.getElementById("table-detected-bar"),
+  tableDetectedLabel: document.getElementById("table-detected-label"),
+  tableBorderGroup: document.getElementById("table-border-group"),
+  tableModalBorderGroup: document.getElementById("table-modal-border-group"),
+  tableBuilderModal: document.getElementById("table-builder-modal"),
+  btnCloseTableModal: document.getElementById("btn-close-table-modal"),
+  btnCancelTableModal: document.getElementById("btn-cancel-table-modal"),
+  btnInsertTable: document.getElementById("btn-insert-table"),
+  tablePasteInput: document.getElementById("table-paste-input"),
+  tablePasteStatus: document.getElementById("table-paste-status"),
+  btnTblAddRow: document.getElementById("btn-tbl-add-row"),
+  btnTblDelRow: document.getElementById("btn-tbl-del-row"),
+  btnTblAddCol: document.getElementById("btn-tbl-add-col"),
+  btnTblDelCol: document.getElementById("btn-tbl-del-col"),
+  btnTblReset: document.getElementById("btn-tbl-reset"),
+  tableBuilderDim: document.getElementById("table-builder-dim"),
+  tableBuilderGrid: document.getElementById("table-builder-grid"),
+  btnExpandText: document.getElementById("btn-expand-text"),
+  textEditorModal: document.getElementById("text-editor-modal"),
+  textEditorTextarea: document.getElementById("text-editor-textarea"),
+  btnCloseTextEditor: document.getElementById("btn-close-text-editor"),
+  btnDoneTextEditor: document.getElementById("btn-done-text-editor"),
+  btnClearTextEditor: document.getElementById("btn-clear-text-editor"),
+  textEditorLines: document.getElementById("text-editor-lines"),
+  textEditorChars: document.getElementById("text-editor-chars"),
+  textEditorSync: document.getElementById("text-editor-sync"),
   lineCount: document.getElementById("line-count"),
   styleGrid: document.getElementById("style-grid"),
   weightGroup: document.getElementById("weight-group"),
@@ -208,10 +238,13 @@ const els = {
   moreFontsBtnMin: document.getElementById("more-fonts-btn-min"),
   moreFontsBtnMax: document.getElementById("more-fonts-btn-max"),
   previewTabs: document.getElementById("preview-tabs"),
+  previewStage: document.getElementById("preview-stage"),
+  previewProgress: document.getElementById("preview-progress"),
   btnReloadPreview: document.getElementById("btn-reload-preview"),
   previewImg: document.getElementById("preview-img"),
   emptyState: document.getElementById("empty-state"),
   loadingOverlay: document.getElementById("loading-overlay"),
+  loadingOverlayText: document.getElementById("loading-overlay-text"),
   liveBadge: document.getElementById("live-badge"),
   statsBar: document.getElementById("stats-bar"),
   statLines: document.getElementById("stat-lines"),
@@ -319,7 +352,20 @@ function syncStyleSelectionUI(page = getActivePage()) {
   }
 }
 
+function renderStyleSkeletons(count = 6) {
+  if (!els.styleGrid) return;
+  els.styleGrid.innerHTML = "";
+  for (let i = 0; i < count; i++) {
+    const skel = document.createElement("div");
+    skel.className = "style-card-skeleton";
+    skel.setAttribute("aria-hidden", "true");
+    skel.innerHTML = `<span class="skel-line skel-title"></span><span class="skel-line skel-sub"></span>`;
+    els.styleGrid.appendChild(skel);
+  }
+}
+
 async function loadStyles() {
+  renderStyleSkeletons(6);
   try {
     const res = await fetch("/api/styles");
     const data = await res.json();
@@ -451,12 +497,108 @@ function updateProgressiveReveal() {
   }
 }
 
-function setDetectLoading(on) {
-  els.loadingOverlay.classList.toggle("hidden", !on);
+// ── Reusable Loading Helpers ─────────────────────────────────────────────────
+
+function setButtonLoading(btn, isLoading, loadingLabel = null) {
+  if (!btn) return;
+  if (isLoading) {
+    if (!btn.dataset.origHtml) {
+      btn.dataset.origHtml = btn.innerHTML;
+    }
+    const label = loadingLabel !== null ? loadingLabel : btn.textContent.trim();
+    btn.classList.add("is-loading");
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+    btn.innerHTML = `<span class="spinner-sm" aria-hidden="true"></span>${label ? `<span>${label}</span>` : ""}`;
+  } else {
+    btn.classList.remove("is-loading");
+    btn.removeAttribute("aria-busy");
+    if (btn.dataset.origHtml !== undefined) {
+      btn.innerHTML = btn.dataset.origHtml;
+      delete btn.dataset.origHtml;
+    }
+  }
 }
 
-function setLiveSyncing(on) {
-  els.liveBadge.classList.toggle("hidden", !on);
+const DETECT_STAGE_MESSAGES = [
+  "Membaca gambar...",
+  "Meluruskan kertas...",
+  "Mendeteksi garis...",
+];
+let detectStageTimers = [];
+
+function stopDetectStageMessages() {
+  detectStageTimers.forEach((id) => clearTimeout(id));
+  detectStageTimers = [];
+}
+
+function startDetectStageMessages() {
+  stopDetectStageMessages();
+  if (!els.loadingOverlayText) return;
+  els.loadingOverlayText.textContent = DETECT_STAGE_MESSAGES[0];
+  detectStageTimers.push(
+    setTimeout(() => {
+      if (els.loadingOverlayText) els.loadingOverlayText.textContent = DETECT_STAGE_MESSAGES[1];
+    }, 520),
+    setTimeout(() => {
+      if (els.loadingOverlayText) els.loadingOverlayText.textContent = DETECT_STAGE_MESSAGES[2];
+    }, 1250)
+  );
+}
+
+let liveSyncDelayTimer = null;
+
+function _applyLiveSyncUI(visible) {
+  if (els.liveBadge) els.liveBadge.classList.toggle("hidden", !visible);
+  if (els.previewProgress) els.previewProgress.classList.toggle("hidden", !visible);
+  if (els.previewStage) els.previewStage.classList.toggle("is-syncing", visible);
+  if (els.textEditorSync) els.textEditorSync.classList.toggle("hidden", !visible);
+  if (els.btnReloadPreview) {
+    const page = getActivePage();
+    const shouldSpin = Boolean(visible || (page && page._detectInFlight));
+    els.btnReloadPreview.classList.toggle("is-spinning", shouldSpin);
+  }
+}
+
+function setDetectLoading(on) {
+  els.loadingOverlay.classList.toggle("hidden", !on);
+  if (on) {
+    startDetectStageMessages();
+  } else {
+    stopDetectStageMessages();
+  }
+  setButtonLoading(els.btnDetect, on, "Mendeteksi...");
+  if (!on) {
+    const page = getActivePage();
+    els.btnDetect.disabled = !Boolean(page && page.file);
+  }
+  if (els.btnReloadPreview) {
+    const page = getActivePage();
+    const shouldSpin = Boolean(on || (page && page._liveInFlight));
+    els.btnReloadPreview.classList.toggle("is-spinning", shouldSpin);
+  }
+}
+
+function setLiveSyncing(on, immediate = false) {
+  if (liveSyncDelayTimer) {
+    clearTimeout(liveSyncDelayTimer);
+    liveSyncDelayTimer = null;
+  }
+  if (!on) {
+    _applyLiveSyncUI(false);
+    return;
+  }
+  if (immediate) {
+    _applyLiveSyncUI(true);
+    return;
+  }
+  liveSyncDelayTimer = setTimeout(() => {
+    liveSyncDelayTimer = null;
+    const page = getActivePage();
+    if (page && page._liveInFlight) {
+      _applyLiveSyncUI(true);
+    }
+  }, 150);
 }
 
 function updateButtons() {
@@ -465,7 +607,7 @@ function updateButtons() {
   const readySingle = Boolean(page.paperId && page.text && page.text.trim());
   const readyMulti = getReadyPagesForExport().some((p) => Boolean(p.paperId && p.text && p.text.trim()));
 
-  els.btnDetect.disabled = !hasFile;
+  els.btnDetect.disabled = !hasFile || Boolean(page._detectInFlight);
   els.btnReloadPreview.disabled = !hasFile;
   els.btnDownload.disabled = state.pages.length > 1 ? !readyMulti : !readySingle;
 }
@@ -680,8 +822,11 @@ function syncDomFromActivePage() {
 
   // Text
   els.textInput.value = page.text;
-  const lineCnt = page.text ? page.text.split("\n").length : 0;
-  els.lineCount.textContent = `${lineCnt} baris`;
+  if (els.textEditorTextarea && els.textEditorTextarea.value !== page.text) {
+    els.textEditorTextarea.value = page.text;
+  }
+  syncTextEditorMeta(page.text);
+  syncTableBorderUI(page);
 
   // Style (primary + More font card)
   syncStyleSelectionUI(page);
@@ -715,7 +860,7 @@ function syncDomFromActivePage() {
   renderActivePreview();
   syncStatsBarUI();
   setDetectLoading(Boolean(page._detectInFlight));
-  setLiveSyncing(Boolean(page._liveInFlight));
+  setLiveSyncing(Boolean(page._liveInFlight), Boolean(page._liveInFlight));
 
   updateButtons();
   updateProgressiveReveal();
@@ -726,6 +871,9 @@ function syncDomFromActivePage() {
 function selectPage(pageId) {
   const target = getPageById(pageId);
   if (!target) return;
+  if (isTextEditorOpen() && state.activePageId !== target.id) {
+    closeTextEditorModal(true);
+  }
   state.activePageId = target.id;
   syncDomFromActivePage();
   renderMoreGrid();
@@ -835,7 +983,8 @@ function renderMoreGrid() {
 
     // Thumbnail / Blank White Sheet
     const thumb = document.createElement("div");
-    thumb.className = "more-card-thumb";
+    const isPageBusy = Boolean(page._detectInFlight || page._liveInFlight);
+    thumb.className = `more-card-thumb${isPageBusy ? " is-loading" : ""}`;
     const previewSrc = page.previews.result || page.previews.paper || page.previews.lines;
 
     if (page.file && previewSrc) {
@@ -853,6 +1002,13 @@ function renderMoreGrid() {
         <span class="more-blank-label">${page.file ? "Memuat..." : "Kertas Kosong"}</span>
       `;
       thumb.appendChild(blank);
+    }
+    if (isPageBusy) {
+      const loadBadge = document.createElement("div");
+      loadBadge.className = "more-card-loading-badge";
+      loadBadge.setAttribute("aria-hidden", "true");
+      loadBadge.innerHTML = `<span class="more-card-spinner"></span>`;
+      thumb.appendChild(loadBadge);
     }
     card.appendChild(thumb);
 
@@ -964,6 +1120,7 @@ function clearUploadedFile(targetPageId = null) {
   page._livePending = false;
 
   if (page.id === state.activePageId) {
+    if (isTextEditorOpen()) closeTextEditorModal(true);
     syncDomFromActivePage();
   }
   renderMoreGrid();
@@ -1069,15 +1226,21 @@ function syncStartLineControls() {
 
 // ── Backend API Calls (Scoped by Immutable pageId) ───────────────────────────
 
-async function detectPaperForPage(pageId, showSpinner = true) {
+async function detectPaperForPage(pageId, showSpinner = true, triggerPill = null) {
   const page = getPageById(pageId);
   if (!page || !page.file) return null;
 
   const reqFile = page.file;
   const reqCropMode = page.cropMode === "original" ? "original" : "auto";
   page._detectInFlight = true;
+  if (triggerPill) {
+    setButtonLoading(triggerPill, true);
+  }
   if (showSpinner && state.activePageId === pageId) {
     setDetectLoading(true);
+  }
+  if (state.leftTab === "more") {
+    renderMoreGrid();
   }
 
   try {
@@ -1150,8 +1313,18 @@ async function detectPaperForPage(pageId, showSpinner = true) {
   } finally {
     const p = getPageById(pageId);
     if (p) p._detectInFlight = false;
+    if (triggerPill) {
+      setButtonLoading(triggerPill, false);
+      triggerPill.disabled = false;
+    }
     if (showSpinner && state.activePageId === pageId) {
       setDetectLoading(false);
+    }
+    if (state.activePageId === pageId) {
+      updateButtons();
+    }
+    if (state.leftTab === "more") {
+      renderMoreGrid();
     }
   }
 }
@@ -1211,6 +1384,9 @@ async function flushLiveRenderForPage(pageId) {
   if (state.activePageId === pageId) {
     setLiveSyncing(true);
   }
+  if (state.leftTab === "more") {
+    renderMoreGrid();
+  }
 
   const runner = (async () => {
     try {
@@ -1226,6 +1402,7 @@ async function flushLiveRenderForPage(pageId) {
         fd.append("style_name", cur.styleName);
         fd.append("ink_color", cur.inkColor);
         fd.append("ink_weight", cur.inkWeight);
+        fd.append("table_border", cur.tableBorder || "grid");
         fd.append("chaos", String(cur.chaos));
         appendFilterParamsFromObj(fd, cur.filter);
         fd.append("start_line", String(clampStartLine(cur.startLine, cur)));
@@ -1295,6 +1472,9 @@ async function flushLiveRenderForPage(pageId) {
         }
       } else if (!p && state.activePageId === pageId) {
         setLiveSyncing(false);
+      }
+      if (state.leftTab === "more") {
+        renderMoreGrid();
       }
     }
   })();
@@ -1588,7 +1768,7 @@ async function downloadAsImage() {
   showDownloadError(null);
   state.downloadInFlight = true;
 
-  els.btnConfirmDownload.disabled = true;
+  setButtonLoading(els.btnConfirmDownload, true, "Menyiapkan...");
   els.btnCancelDownload.disabled = true;
   els.btnCloseDownload.disabled = true;
 
@@ -1621,6 +1801,7 @@ async function downloadAsImage() {
         fd.append("style_name", p.styleName);
         fd.append("ink_color", p.inkColor);
         fd.append("ink_weight", p.inkWeight);
+        fd.append("table_border", p.tableBorder || "grid");
         fd.append("chaos", String(p.chaos));
         appendFilterParamsFromObj(fd, p.filter);
         fd.append("paper_mode", p.mode);
@@ -1667,6 +1848,7 @@ async function downloadAsImage() {
             style_name: p.styleName,
             ink_color: p.inkColor,
             ink_weight: p.inkWeight,
+            table_border: p.tableBorder || "grid",
             chaos: p.chaos,
             paper_mode: p.mode,
             crop_paper: p.cropMode !== "original",
@@ -1717,6 +1899,7 @@ async function downloadAsImage() {
     showDownloadError(err.message);
   } finally {
     state.downloadInFlight = false;
+    setButtonLoading(els.btnConfirmDownload, false);
     els.btnCancelDownload.disabled = false;
     els.btnCloseDownload.disabled = false;
     syncDownloadFormatUI();
@@ -1859,7 +2042,7 @@ els.modeGroup.addEventListener("click", (e) => {
   });
   els.startLineInput.value = String(page.startLine);
   syncStartLineControls();
-  if (page.file) detectPaperForPage(page.id, true);
+  if (page.file) detectPaperForPage(page.id, true, btn);
 });
 
 if (els.cropGroup) {
@@ -1873,7 +2056,7 @@ if (els.cropGroup) {
     els.cropGroup.querySelectorAll(".pill").forEach((p) => {
       p.classList.toggle("active", p.dataset.crop === nextCrop);
     });
-    if (page.file) detectPaperForPage(page.id, true);
+    if (page.file) detectPaperForPage(page.id, true, btn);
   });
 }
 
@@ -1980,15 +2163,749 @@ els.weightGroup.addEventListener("click", (e) => {
   triggerLiveRenderForPage(page.id, 0);
 });
 
-els.textInput.addEventListener("input", () => {
+// ── Unified Text Input & Popup Text Editor ───────────────────────────────────
+
+let clearConfirmTimer = null;
+let textEditorCloseTimer = null;
+
+function isTextEditorOpen() {
+  return Boolean(els.textEditorModal && !els.textEditorModal.classList.contains("hidden"));
+}
+
+function resetClearConfirm() {
+  if (clearConfirmTimer) {
+    clearTimeout(clearConfirmTimer);
+    clearConfirmTimer = null;
+  }
+  if (els.btnClearTextEditor) {
+    els.btnClearTextEditor.classList.remove("is-confirming");
+    els.btnClearTextEditor.textContent = "Bersihkan";
+  }
+}
+
+function syncTextEditorMeta(textVal) {
+  const val = String(textVal || "");
+  const lines = val ? val.split("\n").length : 0;
+  const chars = val.length;
+  if (els.lineCount) {
+    els.lineCount.textContent = `${lines} baris`;
+  }
+  if (els.textEditorLines) {
+    els.textEditorLines.textContent = `${lines} baris`;
+  }
+  if (els.textEditorChars) {
+    els.textEditorChars.textContent = `${chars.toLocaleString("id-ID")} / ${MAX_TEXT_CHARS.toLocaleString("id-ID")} karakter`;
+    els.textEditorChars.classList.toggle("is-near-limit", chars >= MAX_TEXT_CHARS * 0.9 && chars < MAX_TEXT_CHARS);
+    els.textEditorChars.classList.toggle("is-at-limit", chars >= MAX_TEXT_CHARS);
+  }
+  if (els.btnClearTextEditor) {
+    els.btnClearTextEditor.disabled = chars === 0;
+    if (chars === 0) resetClearConfirm();
+  }
+  syncTableDetectedUI(val);
+}
+
+function handleTextChange(nextText, source = "inline") {
   const page = getActivePage();
-  page.text = els.textInput.value;
-  const lines = page.text ? page.text.split("\n").length : 0;
-  els.lineCount.textContent = `${lines} baris`;
+  const clamped = String(nextText || "").slice(0, MAX_TEXT_CHARS);
+  page.text = clamped;
+
+  if (source !== "inline" && els.textInput && els.textInput.value !== clamped) {
+    els.textInput.value = clamped;
+  }
+  if (source !== "popup" && els.textEditorTextarea && els.textEditorTextarea.value !== clamped) {
+    els.textEditorTextarea.value = clamped;
+  }
+
+  syncTextEditorMeta(clamped);
   updateButtons();
   updateProgressiveReveal();
   triggerLiveRenderForPage(page.id, 45);
+}
+
+function openTextEditorModal() {
+  if (!els.textEditorModal || !els.textEditorTextarea) return;
+  if (textEditorCloseTimer) {
+    clearTimeout(textEditorCloseTimer);
+    textEditorCloseTimer = null;
+  }
+  const page = getActivePage();
+  resetClearConfirm();
+
+  const selStart = els.textInput ? els.textInput.selectionStart : page.text.length;
+  const selEnd = els.textInput ? els.textInput.selectionEnd : page.text.length;
+  const scrollTop = els.textInput ? els.textInput.scrollTop : 0;
+
+  els.textEditorTextarea.value = page.text || "";
+  syncTextEditorMeta(page.text || "");
+  if (els.textEditorSync) {
+    els.textEditorSync.classList.toggle("hidden", !Boolean(page._liveInFlight));
+  }
+
+  els.textEditorModal.classList.remove("is-closing", "hidden");
+  requestAnimationFrame(() => {
+    els.textEditorTextarea.focus();
+    try {
+      els.textEditorTextarea.setSelectionRange(selStart, selEnd);
+    } catch {
+      /* ignore */
+    }
+    els.textEditorTextarea.scrollTop = scrollTop;
+  });
+}
+
+function closeTextEditorModal(immediate = false) {
+  if (!els.textEditorModal || els.textEditorModal.classList.contains("hidden")) return;
+  resetClearConfirm();
+
+  const selStart = els.textEditorTextarea ? els.textEditorTextarea.selectionStart : null;
+  const selEnd = els.textEditorTextarea ? els.textEditorTextarea.selectionEnd : null;
+  const scrollTop = els.textEditorTextarea ? els.textEditorTextarea.scrollTop : 0;
+
+  const finalizeClose = () => {
+    textEditorCloseTimer = null;
+    els.textEditorModal.classList.add("hidden");
+    els.textEditorModal.classList.remove("is-closing");
+    if (!immediate && els.textInput && !els.sectionText.classList.contains("hidden")) {
+      els.textInput.focus();
+      if (selStart !== null && selEnd !== null) {
+        try {
+          els.textInput.setSelectionRange(selStart, selEnd);
+        } catch {
+          /* ignore */
+        }
+      }
+      els.textInput.scrollTop = scrollTop;
+    }
+  };
+
+  if (immediate || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    finalizeClose();
+    return;
+  }
+
+  els.textEditorModal.classList.add("is-closing");
+  textEditorCloseTimer = setTimeout(finalizeClose, 140);
+}
+
+els.textInput.addEventListener("input", () => {
+  handleTextChange(els.textInput.value, "inline");
 });
+els.textInput.addEventListener("paste", (e) => handleSmartPaste(e, "inline"));
+
+if (els.btnExpandText) {
+  els.btnExpandText.addEventListener("click", openTextEditorModal);
+}
+
+if (els.textEditorTextarea) {
+  els.textEditorTextarea.addEventListener("input", () => {
+    resetClearConfirm();
+    handleTextChange(els.textEditorTextarea.value, "popup");
+  });
+  els.textEditorTextarea.addEventListener("paste", (e) => handleSmartPaste(e, "popup"));
+  els.textEditorTextarea.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      closeTextEditorModal();
+    }
+  });
+}
+
+// ── Smart Paste & Table Builder Modal ────────────────────────────────────────
+
+const MD_SEP_CELL_RE = /^:?-{2,}:?$/;
+const MAX_TABLE_COLS = 8;
+const MAX_TABLE_ROWS = 30;
+
+function cleanCellText(str) {
+  return String(str || "")
+    .replace(/\r?\n+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function escapePipeCell(str) {
+  return cleanCellText(str).replace(/\|/g, "\\|");
+}
+
+function splitPipeCells(line) {
+  const s = String(line || "").trim();
+  if (!s || !s.includes("|")) return null;
+  const cells = [];
+  let buf = "";
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === "\\" && i + 1 < s.length && s[i + 1] === "|") {
+      buf += "|";
+      i++;
+      continue;
+    }
+    if (s[i] === "|") {
+      cells.push(buf.trim());
+      buf = "";
+      continue;
+    }
+    buf += s[i];
+  }
+  cells.push(buf.trim());
+  if (s.startsWith("|") && cells.length && cells[0] === "") cells.shift();
+  if (s.endsWith("|") && cells.length && cells[cells.length - 1] === "") cells.pop();
+  return cells.length >= 2 ? cells : null;
+}
+
+function isMdSeparatorCells(cells) {
+  return cells.length >= 2 && cells.every((c) => MD_SEP_CELL_RE.test(c.replace(/\s+/g, "")));
+}
+
+function normalizeMatrix(rawRows) {
+  if (!rawRows || rawRows.length === 0) return null;
+  const rows = rawRows
+    .map((r) => r.map((c) => cleanCellText(c)))
+    .filter((r) => r.some((c) => c.length > 0))
+    .slice(0, MAX_TABLE_ROWS);
+  if (rows.length === 0) return null;
+  const cols = Math.min(Math.max(...rows.map((r) => r.length)), MAX_TABLE_COLS);
+  if (cols < 2) return null;
+  return rows.map((r) => {
+    if (r.length < cols) return r.concat(Array(cols - r.length).fill(""));
+    if (r.length > cols) {
+      return r.slice(0, cols - 1).concat([r.slice(cols - 1).filter(Boolean).join(" ")]);
+    }
+    return r;
+  });
+}
+
+function extractTableMatrixFromElement(tableEl) {
+  const trs = Array.from(tableEl.querySelectorAll("tr"));
+  const raw = [];
+  trs.forEach((tr) => {
+    const cells = Array.from(tr.children)
+      .filter((el) => el.tagName === "TD" || el.tagName === "TH")
+      .map((el) => cleanCellText(el.innerText || el.textContent || ""));
+    if (cells.length >= 2 && cells.some(Boolean)) {
+      raw.push(cells);
+    }
+  });
+  return normalizeMatrix(raw);
+}
+
+function matrixToMarkdownTable(matrix) {
+  const norm = normalizeMatrix(matrix);
+  if (!norm) return "";
+  const cols = norm[0].length;
+  const headerLine = `| ${norm[0].map(escapePipeCell).join(" | ")} |`;
+  const sepLine = `| ${Array(cols).fill("---").join(" | ")} |`;
+  const bodyLines = norm.slice(1).map((r) => `| ${r.map(escapePipeCell).join(" | ")} |`);
+  return [headerLine, sepLine, ...bodyLines].join("\n");
+}
+
+function parsePlainTextTableToMatrix(text) {
+  const lines = String(text || "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n")
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return null;
+
+  // 1. Coba Markdown pipe table
+  const pipeRows = [];
+  let hasPipe = false;
+  for (const line of lines) {
+    const cells = splitPipeCells(line);
+    if (!cells) continue;
+    hasPipe = true;
+    if (isMdSeparatorCells(cells)) continue;
+    pipeRows.push(cells);
+  }
+  if (hasPipe && pipeRows.length >= 2) {
+    return normalizeMatrix(pipeRows);
+  }
+
+  // 2. Coba TSV (Tab-Separated dari Excel / Sheets / Word / Web)
+  const tsvRows = [];
+  for (const line of lines) {
+    if (!line.includes("\t")) continue;
+    const parts = line.split("\t").map((p) => cleanCellText(p));
+    if (parts.length >= 2 && parts.some(Boolean)) {
+      tsvRows.push(parts);
+    }
+  }
+  if (tsvRows.length >= 2) {
+    return normalizeMatrix(tsvRows);
+  }
+  return null;
+}
+
+function convertHtmlClipboardToSmartText(html) {
+  if (!html || !/<table[\s>]/i.test(html)) return null;
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, "text/html");
+    if (!doc || !doc.body || !doc.body.querySelector("table")) return null;
+
+    const pieces = [];
+    const walkNode = (node) => {
+      if (!node) return;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const t = node.textContent.replace(/\s+/g, " ").trim();
+        if (t) pieces.push(t);
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      const tag = node.tagName.toUpperCase();
+      if (tag === "STYLE" || tag === "SCRIPT" || tag === "META" || tag === "LINK") return;
+
+      if (tag === "TABLE") {
+        const mat = extractTableMatrixFromElement(node);
+        if (mat) {
+          pieces.push(`\n${matrixToMarkdownTable(mat)}\n`);
+        }
+        return;
+      }
+
+      if (node.querySelector && node.querySelector("table")) {
+        Array.from(node.childNodes).forEach(walkNode);
+        return;
+      }
+
+      if (tag === "UL" || tag === "OL") {
+        Array.from(node.children).forEach((li, idx) => {
+          const txt = cleanCellText(li.textContent || "");
+          if (txt) {
+            pieces.push(tag === "OL" ? `${idx + 1}. ${txt}` : `- ${txt}`);
+          }
+        });
+        return;
+      }
+
+      const blockText = (node.innerText || node.textContent || "")
+        .replace(/\r\n/g, "\n")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .join("\n");
+      if (blockText) pieces.push(blockText);
+    };
+
+    Array.from(doc.body.childNodes).forEach(walkNode);
+    const joined = pieces
+      .join("\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+    return joined || null;
+  } catch {
+    return null;
+  }
+}
+
+function insertTextAtCursor(textareaEl, snippet, source) {
+  if (!textareaEl) return;
+  const cur = textareaEl.value || "";
+  const start = Number.isFinite(textareaEl.selectionStart) ? textareaEl.selectionStart : cur.length;
+  const end = Number.isFinite(textareaEl.selectionEnd) ? textareaEl.selectionEnd : cur.length;
+  const nextVal = (cur.slice(0, start) + snippet + cur.slice(end)).slice(0, MAX_TEXT_CHARS);
+  textareaEl.value = nextVal;
+  const newPos = Math.min(start + snippet.length, nextVal.length);
+  try {
+    textareaEl.setSelectionRange(newPos, newPos);
+  } catch {
+    /* ignore */
+  }
+  handleTextChange(nextVal, source);
+}
+
+function handleSmartPaste(e, source) {
+  const dt = e.clipboardData || window.clipboardData;
+  if (!dt) return;
+  const html = dt.getData("text/html") || "";
+  const plain = dt.getData("text/plain") || "";
+  const targetEl = source === "popup" ? els.textEditorTextarea : els.textInput;
+
+  // 1. Jika clipboard membawa <table> HTML (mis. salin langsung dari ChatGPT/Gemini/Word)
+  const convertedHtml = convertHtmlClipboardToSmartText(html);
+  if (convertedHtml) {
+    e.preventDefault();
+    if (source === "popup") resetClearConfirm();
+    insertTextAtCursor(targetEl, convertedHtml, source);
+    return;
+  }
+
+  // 2. Jika teks biasa berupa TSV murni (Excel/Sheets), konversi ke Markdown pipe rapi
+  if (plain.includes("\t") && !plain.includes("|")) {
+    const tsvMat = parsePlainTextTableToMatrix(plain);
+    if (tsvMat) {
+      e.preventDefault();
+      if (source === "popup") resetClearConfirm();
+      insertTextAtCursor(targetEl, matrixToMarkdownTable(tsvMat), source);
+    }
+  }
+}
+
+function detectTablesSummary(text) {
+  if (!text || (!text.includes("|") && !text.includes("\t"))) {
+    return { count: 0, cols: 0, rows: 0 };
+  }
+  const lines = String(text).replace(/\r\n/g, "\n").split("\n");
+  let count = 0;
+  let lastCols = 0;
+  let lastRows = 0;
+  let i = 0;
+
+  while (i < lines.length) {
+    const firstPipe = splitPipeCells(lines[i]);
+    if (firstPipe && !isMdSeparatorCells(firstPipe) && i + 1 < lines.length) {
+      const secondPipe = splitPipeCells(lines[i + 1]);
+      if (secondPipe && (isMdSeparatorCells(secondPipe) || Math.abs(secondPipe.length - firstPipe.length) <= 1)) {
+        let rows = 1;
+        let maxC = firstPipe.length;
+        let j = i + 1;
+        if (isMdSeparatorCells(secondPipe)) {
+          j++;
+        } else {
+          rows++;
+          maxC = Math.max(maxC, secondPipe.length);
+          j++;
+        }
+        while (j < lines.length) {
+          const c = splitPipeCells(lines[j]);
+          if (!c) break;
+          if (!isMdSeparatorCells(c)) {
+            rows++;
+            maxC = Math.max(maxC, c.length);
+          }
+          j++;
+        }
+        count++;
+        lastCols = Math.min(maxC, MAX_TABLE_COLS);
+        lastRows = rows;
+        i = j;
+        continue;
+      }
+    }
+
+    if (lines[i].includes("\t")) {
+      const p1 = lines[i].split("\t").map((s) => s.trim());
+      if (p1.length >= 2 && p1.some(Boolean)) {
+        let rows = 1;
+        let maxC = p1.length;
+        let j = i + 1;
+        while (j < lines.length && lines[j].includes("\t")) {
+          const pj = lines[j].split("\t").map((s) => s.trim());
+          if (pj.length < 2 || Math.abs(pj.length - p1.length) > 1) break;
+          rows++;
+          maxC = Math.max(maxC, pj.length);
+          j++;
+        }
+        if (rows >= 2) {
+          count++;
+          lastCols = Math.min(maxC, MAX_TABLE_COLS);
+          lastRows = rows;
+          i = j;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+
+  return { count, cols: lastCols, rows: lastRows };
+}
+
+function syncTableDetectedUI(textVal) {
+  if (!els.tableDetectedBar) return;
+  const info = detectTablesSummary(textVal);
+  const hasTable = info.count > 0;
+  els.tableDetectedBar.classList.toggle("hidden", !hasTable);
+  if (hasTable && els.tableDetectedLabel) {
+    els.tableDetectedLabel.textContent =
+      info.count === 1
+        ? `Tabel · ${info.cols}×${info.rows}`
+        : `${info.count} tabel terdeteksi`;
+  }
+}
+
+function syncTableBorderUI(page = getActivePage()) {
+  if (!page) return;
+  const activeBorder = page.tableBorder || "grid";
+  [els.tableBorderGroup, els.tableModalBorderGroup].forEach((grp) => {
+    if (!grp) return;
+    grp.querySelectorAll(".pill").forEach((p) => {
+      p.classList.toggle("active", p.dataset.tableBorder === activeBorder);
+    });
+  });
+}
+
+function setTableBorderForActivePage(nextBorder) {
+  if (!["grid", "minimal", "none"].includes(nextBorder)) return;
+  const page = getActivePage();
+  if (page.tableBorder === nextBorder) return;
+  page.tableBorder = nextBorder;
+  syncTableBorderUI(page);
+  triggerLiveRenderForPage(page.id, 0);
+}
+
+[els.tableBorderGroup, els.tableModalBorderGroup].forEach((grp) => {
+  if (!grp) return;
+  grp.addEventListener("click", (e) => {
+    const btn = e.target.closest(".pill");
+    if (!btn) return;
+    setTableBorderForActivePage(btn.dataset.tableBorder);
+  });
+});
+
+// ── Table Builder Modal State & Handlers ─────────────────────────────────────
+
+function createDefaultTableMatrix() {
+  return [
+    ["Aspek", "Kolom 1", "Kolom 2"],
+    ["Baris 1", "", ""],
+    ["Baris 2", "", ""],
+  ];
+}
+
+let tableBuilderMatrix = createDefaultTableMatrix();
+let tableBuilderSource = "inline";
+let tableBuilderSelStart = null;
+let tableBuilderSelEnd = null;
+let tablePasteStatusTimer = null;
+
+function isTableBuilderOpen() {
+  return Boolean(els.tableBuilderModal && !els.tableBuilderModal.classList.contains("hidden"));
+}
+
+function showTablePasteStatus(msg, isWarn = false) {
+  if (!els.tablePasteStatus) return;
+  clearTimeout(tablePasteStatusTimer);
+  els.tablePasteStatus.textContent = msg;
+  els.tablePasteStatus.classList.toggle("is-warn", isWarn);
+  els.tablePasteStatus.classList.remove("hidden");
+  tablePasteStatusTimer = setTimeout(() => {
+    if (els.tablePasteStatus) els.tablePasteStatus.classList.add("hidden");
+  }, 3600);
+}
+
+function renderTableBuilderGrid() {
+  if (!els.tableBuilderGrid) return;
+  const rows = tableBuilderMatrix.length;
+  const cols = rows > 0 ? tableBuilderMatrix[0].length : 0;
+
+  if (els.tableBuilderDim) {
+    els.tableBuilderDim.textContent = `${cols} kolom × ${rows} baris`;
+  }
+  if (els.btnTblAddRow) els.btnTblAddRow.disabled = rows >= MAX_TABLE_ROWS;
+  if (els.btnTblDelRow) els.btnTblDelRow.disabled = rows <= 2;
+  if (els.btnTblAddCol) els.btnTblAddCol.disabled = cols >= MAX_TABLE_COLS;
+  if (els.btnTblDelCol) els.btnTblDelCol.disabled = cols <= 2;
+
+  els.tableBuilderGrid.innerHTML = "";
+  const thead = document.createElement("thead");
+  const tbody = document.createElement("tbody");
+
+  tableBuilderMatrix.forEach((rowArr, rIdx) => {
+    const tr = document.createElement("tr");
+    rowArr.forEach((cellVal, cIdx) => {
+      const cellEl = document.createElement(rIdx === 0 ? "th" : "td");
+      const ta = document.createElement("textarea");
+      ta.className = "table-cell-input";
+      ta.rows = rIdx === 0 ? 1 : 2;
+      ta.value = cellVal;
+      ta.placeholder = rIdx === 0 ? `Judul ${cIdx + 1}` : "Isi sel...";
+      ta.addEventListener("input", () => {
+        tableBuilderMatrix[rIdx][cIdx] = ta.value;
+      });
+      cellEl.appendChild(ta);
+      tr.appendChild(cellEl);
+    });
+    if (rIdx === 0) {
+      thead.appendChild(tr);
+    } else {
+      tbody.appendChild(tr);
+    }
+  });
+
+  els.tableBuilderGrid.appendChild(thead);
+  els.tableBuilderGrid.appendChild(tbody);
+}
+
+function openTableBuilderModal(source = "inline") {
+  if (!els.tableBuilderModal) return;
+  tableBuilderSource = source;
+  const refEl = source === "popup" ? els.textEditorTextarea : els.textInput;
+  tableBuilderSelStart = refEl && Number.isFinite(refEl.selectionStart) ? refEl.selectionStart : null;
+  tableBuilderSelEnd = refEl && Number.isFinite(refEl.selectionEnd) ? refEl.selectionEnd : null;
+
+  if (els.tablePasteInput) els.tablePasteInput.value = "";
+  if (els.tablePasteStatus) els.tablePasteStatus.classList.add("hidden");
+  syncTableBorderUI(getActivePage());
+  renderTableBuilderGrid();
+
+  els.tableBuilderModal.classList.remove("hidden");
+  requestAnimationFrame(() => {
+    if (els.tablePasteInput) els.tablePasteInput.focus();
+  });
+}
+
+function closeTableBuilderModal() {
+  if (!els.tableBuilderModal) return;
+  els.tableBuilderModal.classList.add("hidden");
+}
+
+function handleTableBuilderPastePayload(html, plain) {
+  let mat = null;
+  if (html && /<table[\s>]/i.test(html)) {
+    try {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const tbl = doc && doc.body && doc.body.querySelector("table");
+      if (tbl) mat = extractTableMatrixFromElement(tbl);
+    } catch {
+      /* ignore */
+    }
+  }
+  if (!mat && plain) {
+    mat = parsePlainTextTableToMatrix(plain);
+  }
+  if (mat && mat.length >= 2 && mat[0].length >= 2) {
+    tableBuilderMatrix = mat;
+    renderTableBuilderGrid();
+    showTablePasteStatus(`Berhasil menempel ${mat[0].length} kolom × ${mat.length} baris.`);
+    if (els.tablePasteInput) els.tablePasteInput.value = "";
+    return true;
+  }
+  showTablePasteStatus("Format tabel belum terbaca — pastikan menyalin tabel utuh (minimal 2 kolom × 2 baris).", true);
+  return false;
+}
+
+if (els.btnOpenTableInline) {
+  els.btnOpenTableInline.addEventListener("click", () => openTableBuilderModal("inline"));
+}
+if (els.btnOpenTablePopup) {
+  els.btnOpenTablePopup.addEventListener("click", () => openTableBuilderModal("popup"));
+}
+if (els.btnCloseTableModal) {
+  els.btnCloseTableModal.addEventListener("click", closeTableBuilderModal);
+}
+if (els.btnCancelTableModal) {
+  els.btnCancelTableModal.addEventListener("click", closeTableBuilderModal);
+}
+if (els.tableBuilderModal) {
+  els.tableBuilderModal.addEventListener("click", (e) => {
+    if (e.target === els.tableBuilderModal) closeTableBuilderModal();
+  });
+}
+
+if (els.tablePasteInput) {
+  els.tablePasteInput.addEventListener("paste", (e) => {
+    const dt = e.clipboardData || window.clipboardData;
+    if (!dt) return;
+    e.preventDefault();
+    handleTableBuilderPastePayload(dt.getData("text/html") || "", dt.getData("text/plain") || "");
+  });
+  els.tablePasteInput.addEventListener("input", () => {
+    const val = els.tablePasteInput.value;
+    if (val.includes("\n") && (val.includes("|") || val.includes("\t"))) {
+      handleTableBuilderPastePayload("", val);
+    }
+  });
+}
+
+if (els.btnTblAddRow) {
+  els.btnTblAddRow.addEventListener("click", () => {
+    if (tableBuilderMatrix.length >= MAX_TABLE_ROWS) return;
+    const cols = tableBuilderMatrix[0].length;
+    tableBuilderMatrix.push(Array(cols).fill(""));
+    renderTableBuilderGrid();
+  });
+}
+if (els.btnTblDelRow) {
+  els.btnTblDelRow.addEventListener("click", () => {
+    if (tableBuilderMatrix.length <= 2) return;
+    tableBuilderMatrix.pop();
+    renderTableBuilderGrid();
+  });
+}
+if (els.btnTblAddCol) {
+  els.btnTblAddCol.addEventListener("click", () => {
+    if (tableBuilderMatrix[0].length >= MAX_TABLE_COLS) return;
+    const nextNum = tableBuilderMatrix[0].length + 1;
+    tableBuilderMatrix.forEach((row, idx) => {
+      row.push(idx === 0 ? `Kolom ${nextNum}` : "");
+    });
+    renderTableBuilderGrid();
+  });
+}
+if (els.btnTblDelCol) {
+  els.btnTblDelCol.addEventListener("click", () => {
+    if (tableBuilderMatrix[0].length <= 2) return;
+    tableBuilderMatrix.forEach((row) => row.pop());
+    renderTableBuilderGrid();
+  });
+}
+if (els.btnTblReset) {
+  els.btnTblReset.addEventListener("click", () => {
+    tableBuilderMatrix = createDefaultTableMatrix();
+    if (els.tablePasteInput) els.tablePasteInput.value = "";
+    renderTableBuilderGrid();
+  });
+}
+
+if (els.btnInsertTable) {
+  els.btnInsertTable.addEventListener("click", () => {
+    const md = matrixToMarkdownTable(tableBuilderMatrix);
+    if (!md) {
+      showTablePasteStatus("Isi minimal 1 sel di tabel sebelum menyisipkan.", true);
+      return;
+    }
+    const targetEl = tableBuilderSource === "popup" ? els.textEditorTextarea : els.textInput;
+    const cur = (targetEl && targetEl.value) || "";
+    const start = tableBuilderSelStart !== null ? tableBuilderSelStart : cur.length;
+    const end = tableBuilderSelEnd !== null ? tableBuilderSelEnd : cur.length;
+    const before = cur.slice(0, start);
+    const after = cur.slice(end);
+    const leadNl = before.length === 0 ? "" : before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
+    const trailNl = after.length === 0 ? "\n" : after.startsWith("\n\n") ? "" : after.startsWith("\n") ? "\n" : "\n\n";
+    const snippet = `${leadNl}${md}${trailNl}`;
+
+    if (targetEl) {
+      try {
+        targetEl.setSelectionRange(start, end);
+      } catch {
+        /* ignore */
+      }
+      insertTextAtCursor(targetEl, snippet, tableBuilderSource);
+      targetEl.focus();
+    }
+    closeTableBuilderModal();
+  });
+}
+
+if (els.btnCloseTextEditor) {
+  els.btnCloseTextEditor.addEventListener("click", () => closeTextEditorModal());
+}
+if (els.btnDoneTextEditor) {
+  els.btnDoneTextEditor.addEventListener("click", () => closeTextEditorModal());
+}
+if (els.textEditorModal) {
+  els.textEditorModal.addEventListener("click", (e) => {
+    if (e.target === els.textEditorModal) closeTextEditorModal();
+  });
+}
+if (els.btnClearTextEditor) {
+  els.btnClearTextEditor.addEventListener("click", () => {
+    if (els.btnClearTextEditor.disabled) return;
+    if (!els.btnClearTextEditor.classList.contains("is-confirming")) {
+      els.btnClearTextEditor.classList.add("is-confirming");
+      els.btnClearTextEditor.textContent = "Yakin hapus?";
+      clearConfirmTimer = setTimeout(resetClearConfirm, 3000);
+      return;
+    }
+    resetClearConfirm();
+    handleTextChange("", "popup");
+    if (els.textEditorTextarea) {
+      els.textEditorTextarea.value = "";
+      els.textEditorTextarea.focus();
+    }
+  });
+}
 
 els.swatchRow.addEventListener("click", (e) => {
   const sw = e.target.closest(".swatch");
@@ -2032,6 +2949,7 @@ els.btnRandomSeed.addEventListener("click", async () => {
 
   if (randomSeedInFlight) return;
   randomSeedInFlight = true;
+  setButtonLoading(els.btnRandomSeed, true, "Mengacak...");
   try {
     const params = new URLSearchParams({
       chaos: String(page.chaos),
@@ -2057,6 +2975,8 @@ els.btnRandomSeed.addEventListener("click", async () => {
     }
   } finally {
     randomSeedInFlight = false;
+    setButtonLoading(els.btnRandomSeed, false);
+    els.btnRandomSeed.disabled = false;
   }
 });
 
@@ -2084,6 +3004,7 @@ els.btnReloadPreview.addEventListener("click", () => {
   const page = getActivePage();
   if (!page.file) return;
   if (page.activeTab === "result" && page.text.trim() && page.paperId) {
+    setLiveSyncing(true, true);
     triggerLiveRenderForPage(page.id, 0);
   } else {
     detectPaperForPage(page.id, true);
@@ -2466,6 +3387,10 @@ document.addEventListener("keydown", (e) => {
       closeAlertModal();
     } else if (!els.notPaperModal.classList.contains("hidden")) {
       closeNotPaperModal();
+    } else if (isTableBuilderOpen()) {
+      closeTableBuilderModal();
+    } else if (isTextEditorOpen()) {
+      closeTextEditorModal();
     } else if (els.watermarkModal && !els.watermarkModal.classList.contains("hidden")) {
       closeWatermarkModal();
     } else if (els.aboutModal && !els.aboutModal.classList.contains("hidden")) {
