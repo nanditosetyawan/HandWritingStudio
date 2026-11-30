@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=25" />
+  <link rel="stylesheet" href="/static/style.css?v=27" />
 </head>
 <body>
   <!-- Splash Loading Screen (Monochrome White & Black) -->
@@ -671,7 +671,7 @@
       </div>
 
       <div class="modal-footer">
-        <span class="modal-foot-note">100% diproses lokal di perangkat Anda</span>
+        <span class="modal-foot-note">100% diproses secara privat untuk Anda</span>
         <button type="button" id="btn-start-writing" class="btn-primary modal-cta">Mulai Menulis</button>
       </div>
     </div>
@@ -734,6 +734,39 @@
       <div class="modal-footer">
         <button type="button" id="btn-cancel-download" class="btn-outline">Batal</button>
         <button type="button" id="btn-confirm-download" class="btn-primary modal-cta" disabled>Pilih Format</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Progres Download Realtime -->
+  <div id="download-progress-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="dl-prog-title">
+    <div class="modal-card dl-prog-card" id="dl-prog-card">
+      <div class="dl-prog-head">
+        <div class="dl-prog-title-group">
+          <div class="dl-prog-orb" id="dl-prog-orb" aria-hidden="true">
+            <svg class="dl-prog-spinner" viewBox="0 0 28 28" fill="none">
+              <circle cx="14" cy="14" r="11" stroke="#e4e6eb" stroke-width="2.5" />
+              <circle cx="14" cy="14" r="11" stroke="#18191c" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="22 50" />
+            </svg>
+            <svg class="dl-prog-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+              <path d="M5.5 12.5l4.2 4.2L18.5 7.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </div>
+          <div class="dl-prog-copy">
+            <h2 id="dl-prog-title" class="dl-prog-title">Menyiapkan Unduhan</h2>
+            <p id="dl-prog-msg" class="dl-prog-msg">Menghubungi server...</p>
+          </div>
+        </div>
+        <span id="dl-prog-pct" class="dl-prog-pct">0%</span>
+      </div>
+
+      <div class="dl-prog-track" id="dl-prog-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div class="dl-prog-fill" id="dl-prog-fill"></div>
+      </div>
+
+      <div class="dl-prog-foot">
+        <span id="dl-prog-meta" class="dl-prog-meta">—</span>
+        <span id="dl-prog-stage" class="dl-prog-stage">Memulai</span>
       </div>
     </div>
   </div>
@@ -995,6 +1028,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=26"></script>
+  <script src="/static/app.js?v=27"></script>
 </body>
 </html>

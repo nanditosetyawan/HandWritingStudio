@@ -11,7 +11,7 @@ import tempfile
 import threading
 from collections import OrderedDict
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 import cv2
 from PIL import Image
 
@@ -28,11 +28,13 @@ from composer import (
     _build_composited_image,
     compose_batch,
     _cv2_to_pil,
+    _emit_progress,
 )
 
 
-_MAX_CACHE = 8
+_MAX_CACHE = 32
 _MAX_DISK_CACHE = 40
+_CANONICAL_SUPERSAMPLE = 3
 MAX_BATCH_PAGES = 25
 MAX_TEXT_CHARS = 15_000
 _MIN_HD_PAPER_DIM = 2400
@@ -216,11 +218,9 @@ def _cache_get(paper_id: Optional[str]) -> Optional[dict]:
                     return None
                 meta = json.loads(meta_file.read_text(encoding="utf-8"))
                 line_regions = _deserialize_regions(meta["line_regions"])
-                preview_pil, preview_regions = _build_preview_bundle(warped, line_regions)
                 entry = {
                     "warped": warped,
-                    "preview_pil": preview_pil,
-                    "preview_regions": preview_regions,
+                    "warped_pil": _cv2_to_pil(warped),
                     "paper_confidence": float(meta["paper_confidence"]),
                     "paper_method": str(meta["paper_method"]),
                     "paper_preview_b64": str(meta["paper_preview_b64"]),
@@ -255,12 +255,10 @@ def detect_only(
         paper_result: PaperDetectionResult = detect_paper(image_bytes)
         line_regions = detect_lines(paper_result.warped, mode=paper_mode)
         hd_warped, line_regions = _ensure_hd_paper(paper_result.warped, line_regions)
-        preview_pil, preview_regions = _build_preview_bundle(hd_warped, line_regions)
 
         cached = {
             "warped": hd_warped,
-            "preview_pil": preview_pil,
-            "preview_regions": preview_regions,
+            "warped_pil": _cv2_to_pil(hd_warped),
             "paper_confidence": paper_result.confidence,
             "paper_method": paper_result.method,
             "paper_preview_b64": paper_result.preview_b64,
@@ -300,6 +298,53 @@ def detect_only(
     }
 
 
+def _get_or_render_canonical_lines(
+    cached: dict,
+    text: str,
+    style_name: str,
+    ink_color_hex: str,
+    seed: Optional[int],
+    eff_start: int,
+    ink_weight: str,
+    clamped_chaos: float,
+) -> list:
+    """
+    Render tulisan pada koordinat kanonik `cached['line_regions']` dengan parameter
+    tunggal agar ketebalan, variasi seed, dan wrapping live preview == ekspor final 100%.
+    """
+    safe_text = (text or "")[:MAX_TEXT_CHARS]
+    norm_seed = int(seed) if seed is not None else None
+    render_key = (safe_text, style_name, ink_color_hex, norm_seed, eff_start, ink_weight, clamped_chaos)
+    with _CACHE_LOCK:
+        cached_hit = cached.get("_last_live_key") == render_key and cached.get("_last_live_lines") is not None
+        cached_lines = cached["_last_live_lines"] if cached_hit else None
+
+    if cached_hit:
+        return cached_lines
+
+    if safe_text.strip():
+        style = load_style(style_name)
+        ink_color = _hex_to_rgb(ink_color_hex)
+        rendered_lines = render_text_to_lines(
+            text=safe_text,
+            line_regions=cached["line_regions"],
+            style=style,
+            ink_color=ink_color,
+            seed=norm_seed,
+            start_line=eff_start,
+            ink_weight=ink_weight,
+            supersample=_CANONICAL_SUPERSAMPLE,
+            chaos=clamped_chaos,
+        )
+    else:
+        rendered_lines = []
+
+    with _CACHE_LOCK:
+        cached["_last_live_key"] = render_key
+        cached["_last_live_lines"] = rendered_lines
+    return rendered_lines
+
+
 def render_live(
     paper_id: str,
     text: str,
@@ -316,26 +361,18 @@ def render_live(
     filter_shadows: float = 0.0,
     filter_saturation: float = 0.0,
 ) -> dict:
-    """Render live super cepat menggunakan kertas preview ter-cache (tanpa tulis disk)."""
+    """Render live cepat menggunakan kanvas kanonik & cache baris tulisan (preview == export)."""
     cached = _cache_get(paper_id)
     if cached is None:
         raise KeyError(f"paper_id '{paper_id}' tidak ada di cache. Silakan upload/deteksi ulang.")
 
-    preview_pil = cached.get("preview_pil")
-    preview_regions = cached.get("preview_regions")
-    if preview_pil is None or preview_regions is None:
-        preview_pil, preview_regions = _build_preview_bundle(cached["warped"], cached["line_regions"])
-        cached["preview_pil"] = preview_pil
-        cached["preview_regions"] = preview_regions
-
-    if not preview_regions:
+    line_regions = cached.get("line_regions")
+    if not line_regions:
         raise ValueError("Tidak ada garis tulis terdeteksi.")
 
     eff_start = _resolve_start_line(
-        start_line, cached.get("paper_mode", "auto"), len(preview_regions)
+        start_line, cached.get("paper_mode", "auto"), len(line_regions)
     )
-    style = load_style(style_name)
-    ink_color = _hex_to_rgb(ink_color_hex)
     clamped_chaos = _safe_unit(chaos, 0.25, 1.0, 1.0)
     eff_filter = paper_filter if paper_filter in VALID_FILTERS else "none"
     eff_opacity = _safe_unit(filter_opacity, 0.0, 1.0, 1.0)
@@ -344,35 +381,24 @@ def render_live(
     eff_shadows = _safe_unit(filter_shadows, -1.0, 1.0, 0.0)
     eff_saturation = _safe_unit(filter_saturation, -1.0, 1.0, 0.0)
 
-    safe_text = (text or "")[:MAX_TEXT_CHARS]
-    render_key = (safe_text, style_name, ink_color_hex, seed, eff_start, ink_weight, clamped_chaos)
-    with _CACHE_LOCK:
-        cached_hit = cached.get("_last_live_key") == render_key and cached.get("_last_live_lines") is not None
-        cached_lines = cached["_last_live_lines"] if cached_hit else None
+    rendered_lines = _get_or_render_canonical_lines(
+        cached=cached,
+        text=text,
+        style_name=style_name,
+        ink_color_hex=ink_color_hex,
+        seed=seed,
+        eff_start=eff_start,
+        ink_weight=ink_weight,
+        clamped_chaos=clamped_chaos,
+    )
 
-    if cached_hit:
-        rendered_lines = cached_lines
-    else:
-        if safe_text.strip():
-            rendered_lines = render_text_to_lines(
-                text=safe_text,
-                line_regions=preview_regions,
-                style=style,
-                ink_color=ink_color,
-                seed=seed,
-                start_line=eff_start,
-                ink_weight=ink_weight,
-                supersample=3,
-                chaos=clamped_chaos,
-            )
-        else:
-            rendered_lines = []
-        with _CACHE_LOCK:
-            cached["_last_live_key"] = render_key
-            cached["_last_live_lines"] = rendered_lines
+    base_pil = cached.get("warped_pil")
+    if base_pil is None:
+        base_pil = _cv2_to_pil(cached["warped"])
+        cached["warped_pil"] = base_pil
 
-    filtered_preview = apply_paper_filter(
-        preview_pil,
+    filtered_base = apply_paper_filter(
+        cached["warped"],
         filter_name=eff_filter,
         opacity=eff_opacity,
         contrast=eff_contrast,
@@ -380,10 +406,11 @@ def render_live(
         shadows=eff_shadows,
         saturation=eff_saturation,
     )
-    preview_b64 = compose_preview(filtered_preview, rendered_lines, max_size=2000)
+    paper_for_preview = base_pil if filtered_base is cached["warped"] else filtered_base
+    preview_b64 = compose_preview(paper_for_preview, rendered_lines, max_size=2000)
     return {
         "preview_b64": preview_b64,
-        "lines_detected": len(preview_regions),
+        "lines_detected": len(line_regions),
         "lines_filled": len(rendered_lines),
         "start_line": eff_start,
         "paper_confidence": cached["paper_confidence"],
@@ -437,8 +464,6 @@ def _render_fullres_page_image(
     eff_start = _resolve_start_line(
         start_line, cached.get("paper_mode", paper_mode), len(line_regions)
     )
-    style = load_style(style_name)
-    ink_color = _hex_to_rgb(ink_color_hex)
     clamped_chaos = _safe_unit(chaos, 0.25, 1.0, 1.0)
     eff_filter = paper_filter if paper_filter in VALID_FILTERS else "none"
     eff_opacity = _safe_unit(filter_opacity, 0.0, 1.0, 1.0)
@@ -447,20 +472,15 @@ def _render_fullres_page_image(
     eff_shadows = _safe_unit(filter_shadows, -1.0, 1.0, 0.0)
     eff_saturation = _safe_unit(filter_saturation, -1.0, 1.0, 0.0)
 
-    rendered_lines = (
-        render_text_to_lines(
-            text=text,
-            line_regions=line_regions,
-            style=style,
-            ink_color=ink_color,
-            seed=seed,
-            start_line=eff_start,
-            ink_weight=ink_weight,
-            supersample=4,
-            chaos=clamped_chaos,
-        )
-        if text and text.strip()
-        else []
+    rendered_lines = _get_or_render_canonical_lines(
+        cached=cached,
+        text=text,
+        style_name=style_name,
+        ink_color_hex=ink_color_hex,
+        seed=seed,
+        eff_start=eff_start,
+        ink_weight=ink_weight,
+        clamped_chaos=clamped_chaos,
     )
 
     filtered_warped = apply_paper_filter(
@@ -472,6 +492,13 @@ def _render_fullres_page_image(
         shadows=eff_shadows,
         saturation=eff_saturation,
     )
+    if filtered_warped is warped:
+        base_pil = cached.get("warped_pil")
+        if base_pil is None:
+            base_pil = _cv2_to_pil(warped)
+            cached["warped_pil"] = base_pil
+        filtered_warped = base_pil
+
     return {
         "cached": cached,
         "line_regions": line_regions,
@@ -504,8 +531,10 @@ def run(
     filter_shadows: float = 0.0,
     filter_saturation: float = 0.0,
     watermark: bool = False,
+    progress_cb: Optional[Callable[[dict], None]] = None,
 ) -> dict:
     """Export hasil full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
+    _emit_progress(progress_cb, 15, "render", "Merender tulisan tangan HD...")
     page_data = _render_fullres_page_image(
         image_bytes=image_bytes,
         text=text,
@@ -534,11 +563,13 @@ def run(
         rendered_lines=rendered_lines,
         output_filename=output_filename,
         watermark=bool(watermark),
+        progress_cb=progress_cb,
     )
     preview_b64 = compose_preview(filtered_warped, rendered_lines, max_size=2000)
 
     zip_path = None
     if zip_formats and len(zip_formats) >= 2:
+        _emit_progress(progress_cb, 96, "zip", "Mengemas arsip ZIP...")
         zip_path = build_zip_bundle(out_path, zip_formats)
 
     return {
@@ -566,6 +597,7 @@ def run_batch(
     selected_formats: Sequence[str],
     files_by_index: Optional[dict[int, bytes]] = None,
     watermark: bool = False,
+    progress_cb: Optional[Callable[[dict], None]] = None,
 ) -> dict:
     """Render beberapa halaman kertas independen berurutan menjadi PDF multi-halaman / ZIP."""
     if not pages:
@@ -573,9 +605,18 @@ def run_batch(
     if len(pages) > MAX_BATCH_PAGES:
         raise ValueError(f"Maksimal {MAX_BATCH_PAGES} halaman per ekspor batch.")
 
+    n_total = len(pages)
     files_map = files_by_index or {}
     rgb_pages: List[Image.Image] = []
     for idx, cfg in enumerate(pages):
+        _emit_progress(
+            progress_cb,
+            6 + (idx / max(n_total, 1)) * 60,
+            "render",
+            f"Merender halaman {idx + 1} dari {n_total}...",
+            current_page=idx + 1,
+            total_pages=n_total,
+        )
         raw_seed = cfg.get("seed")
         try:
             seed_val = int(raw_seed) if raw_seed not in (None, "", "null") else None
@@ -616,6 +657,7 @@ def run_batch(
         rgb_pages=rgb_pages,
         formats=selected_formats,
         watermark=bool(watermark),
+        progress_cb=progress_cb,
     )
 
 

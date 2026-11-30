@@ -28,6 +28,9 @@ def _load_font_cached(font_path_str: str, font_size: int) -> ImageFont.FreeTypeF
     return ImageFont.truetype(font_path_str, size=font_size)
 
 
+_STROKE_REF_HI_SIZE = 104.0
+
+
 def _calibrate_font_size(style: dict, line_h: int) -> Tuple[ImageFont.FreeTypeFont, int]:
     """Hitung font_size agar tinggi huruf ('h') mengisi porsi target dari line_h."""
     font_path = str(resolve_font_path(style))
@@ -159,9 +162,13 @@ def _measure_word_glyphs(
             else injector.next(font_size)
         )
         eff_ss = max(3, int(supersample))
-        stroke_hi = var.stroke_hi if eff_ss >= 4 else int(round(var.stroke_hi * eff_ss / 4.0))
+        hi_size = font_size * eff_ss
+        if var.stroke_hi > 0:
+            stroke_hi = max(1, int(round(var.stroke_hi * (hi_size / _STROKE_REF_HI_SIZE))))
+        else:
+            stroke_hi = 0
         if getattr(injector, "ink_weight", "normal") == "bold":
-            stroke_hi = max(stroke_hi, 1)
+            stroke_hi = max(stroke_hi, max(1, int(round(hi_size / _STROKE_REF_HI_SIZE))))
 
         char_img_raw = _render_char_raw(
             char,

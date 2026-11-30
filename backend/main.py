@@ -13,6 +13,7 @@ Endpoints:
   GET  /api/output/{filename} → download file output
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -23,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.formparsers import MultiPartException
@@ -269,29 +270,53 @@ async def render_live_endpoint(
         raise HTTPException(500, "Terjadi kesalahan saat merender pratinjau.")
 
 
-@app.post("/api/render")
-async def render_handwriting(
-    file: Optional[UploadFile] = File(None, description="Foto kertas (opsional jika paper_id diisi)"),
-    paper_id: Optional[str] = Form(None, description="ID kertas dari /api/detect-paper"),
-    text: str = Form("", description="Teks yang akan ditulis"),
-    style_name: str = Form("casual"),
-    ink_color: str = Form("#141450"),
-    ink_weight: str = Form("normal"),
-    seed: Optional[int] = Form(None),
-    paper_mode: str = Form("auto"),
-    start_line: Optional[int] = Form(None),
-    output_filename: Optional[str] = Form(None),
-    chaos: float = Form(1.0),
-    formats: Optional[str] = Form(None),
-    paper_filter: str = Form("none"),
-    filter_opacity: float = Form(1.0),
-    filter_contrast: float = Form(0.0),
-    filter_brightness: float = Form(0.0),
-    filter_shadows: float = Form(0.0),
-    filter_saturation: float = Form(0.0),
-    watermark: str = Form("false"),
-):
-    """Export full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
+def _format_single_result(result: dict) -> dict:
+    fname_jpg = Path(result["output_path"]).name
+    fname_png = Path(result["output_png_path"]).name
+    fname_pdf = Path(result["output_pdf_path"]).name
+    result["download_jpg"] = f"/api/output/{fname_jpg}"
+    result["download_png"] = f"/api/output/{fname_png}"
+    result["download_pdf"] = f"/api/output/{fname_pdf}"
+    if result.get("output_zip_path"):
+        fname_zip = Path(result["output_zip_path"]).name
+        result["download_zip"] = f"/api/output/{fname_zip}"
+    return result
+
+
+def _format_batch_result(batch_res: dict) -> dict:
+    fname = batch_res["filename"]
+    return {
+        "download_url": f"/api/output/{fname}",
+        "filename": fname,
+        "is_zip": batch_res["is_zip"],
+        "ext": batch_res["ext"],
+        "total_pages": batch_res["total_pages"],
+        "formats": batch_res["formats"],
+    }
+
+
+async def _prepare_single_kwargs(
+    *,
+    file: Optional[UploadFile],
+    paper_id: Optional[str],
+    text: str,
+    style_name: str,
+    ink_color: str,
+    ink_weight: str,
+    seed: Optional[int],
+    paper_mode: str,
+    start_line: Optional[int],
+    output_filename: Optional[str],
+    chaos: float,
+    formats: Optional[str],
+    paper_filter: str,
+    filter_opacity: float,
+    filter_contrast: float,
+    filter_brightness: float,
+    filter_shadows: float,
+    filter_saturation: float,
+    watermark: str,
+) -> dict:
     watermark_on = _parse_bool_flag(watermark, False)
     if ink_weight not in ("thin", "normal", "bold"):
         raise HTTPException(400, "ink_weight harus 'thin', 'normal', atau 'bold'.")
@@ -315,12 +340,6 @@ async def render_handwriting(
     except Exception:
         raise HTTPException(400, "Format warna tinta tidak valid.")
 
-    clamped_chaos = pipeline._safe_unit(chaos, 0.25, 1.0, 1.0)
-    clamped_opacity = pipeline._safe_unit(filter_opacity, 0.0, 1.0, 1.0)
-    clamped_contrast = pipeline._safe_unit(filter_contrast, -1.0, 1.0, 0.0)
-    clamped_brightness = pipeline._safe_unit(filter_brightness, -1.0, 1.0, 0.0)
-    clamped_shadows = pipeline._safe_unit(filter_shadows, -1.0, 1.0, 0.0)
-    clamped_saturation = pipeline._safe_unit(filter_saturation, -1.0, 1.0, 0.0)
     selected_formats = []
     if formats:
         seen = set()
@@ -330,62 +349,35 @@ async def render_handwriting(
                 seen.add(fmt)
                 selected_formats.append(fmt)
 
-    try:
-        result = await run_in_threadpool(
-            pipeline.run,
-            image_bytes=image_bytes,
-            text=text,
-            style_name=style_name,
-            ink_color_hex=ink_color,
-            seed=seed,
-            paper_mode=paper_mode,
-            output_filename=output_filename,
-            paper_id=paper_id,
-            start_line=start_line,
-            ink_weight=ink_weight,
-            chaos=clamped_chaos,
-            zip_formats=selected_formats if len(selected_formats) >= 2 else None,
-            paper_filter=paper_filter,
-            filter_opacity=clamped_opacity,
-            filter_contrast=clamped_contrast,
-            filter_brightness=clamped_brightness,
-            filter_shadows=clamped_shadows,
-            filter_saturation=clamped_saturation,
-            watermark=watermark_on,
-        )
-        fname_jpg = Path(result["output_path"]).name
-        fname_png = Path(result["output_png_path"]).name
-        fname_pdf = Path(result["output_pdf_path"]).name
-        result["download_jpg"] = f"/api/output/{fname_jpg}"
-        result["download_png"] = f"/api/output/{fname_png}"
-        result["download_pdf"] = f"/api/output/{fname_pdf}"
-        if result.get("output_zip_path"):
-            fname_zip = Path(result["output_zip_path"]).name
-            result["download_zip"] = f"/api/output/{fname_zip}"
-        return JSONResponse(content=result)
-
-    except NotAPaperError as e:
-        return JSONResponse(
-            status_code=422,
-            content={"detail": str(e), "code": "NOT_A_PAPER"},
-        )
-    except FileNotFoundError as e:
-        raise HTTPException(404, str(e))
-    except ValueError as e:
-        raise HTTPException(422, str(e))
-    except Exception:
-        logger.exception("Terjadi kesalahan saat mengekspor hasil tunggal")
-        raise HTTPException(500, "Terjadi kesalahan saat mengekspor hasil.")
+    return {
+        "image_bytes": image_bytes,
+        "text": text,
+        "style_name": style_name,
+        "ink_color_hex": ink_color,
+        "seed": seed,
+        "paper_mode": paper_mode,
+        "output_filename": output_filename,
+        "paper_id": paper_id,
+        "start_line": start_line,
+        "ink_weight": ink_weight,
+        "chaos": pipeline._safe_unit(chaos, 0.25, 1.0, 1.0),
+        "zip_formats": selected_formats if len(selected_formats) >= 2 else None,
+        "paper_filter": paper_filter,
+        "filter_opacity": pipeline._safe_unit(filter_opacity, 0.0, 1.0, 1.0),
+        "filter_contrast": pipeline._safe_unit(filter_contrast, -1.0, 1.0, 0.0),
+        "filter_brightness": pipeline._safe_unit(filter_brightness, -1.0, 1.0, 0.0),
+        "filter_shadows": pipeline._safe_unit(filter_shadows, -1.0, 1.0, 0.0),
+        "filter_saturation": pipeline._safe_unit(filter_saturation, -1.0, 1.0, 0.0),
+        "watermark": watermark_on,
+    }
 
 
-@app.post("/api/render-batch")
-async def render_batch_endpoint(request: Request):
-    """Export banyak halaman kertas berurutan (1 kotak = 1 halaman PDF, atau ZIP)."""
+async def _prepare_batch_kwargs(request: Request) -> dict:
     try:
         form = await request.form(
             max_files=pipeline.MAX_BATCH_PAGES + 5,
             max_fields=pipeline.MAX_BATCH_PAGES + 20,
-            max_part_size=2 * 1024 * 1024,
+            max_part_size=MAX_UPLOAD_BYTES,
         )
     except MultiPartException as e:
         raise HTTPException(400, f"Data upload batch melebihi batas atau tidak valid: {e}")
@@ -447,26 +439,175 @@ async def render_batch_endpoint(request: Request):
             if raw_bytes:
                 files_by_index[idx] = raw_bytes
 
+    watermark_on = _parse_bool_flag(form.get("watermark"), False)
+    return {
+        "pages": pages_cfg,
+        "selected_formats": selected_formats,
+        "files_by_index": files_by_index,
+        "watermark": watermark_on,
+    }
+
+
+def _stream_ndjson_export(worker_fn) -> StreamingResponse:
+    """Jalankan ekspor di thread pool sambil memancarkan event progres NDJSON realtime."""
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+
+    def _push(payload: dict) -> None:
+        loop.call_soon_threadsafe(queue.put_nowait, json.dumps(payload) + "\n")
+
+    def _run_job() -> None:
+        try:
+            result = worker_fn(_push)
+            _push({"type": "done", "percent": 100, "result": result})
+        except NotAPaperError as e:
+            _push({"type": "error", "status": 422, "code": "NOT_A_PAPER", "detail": str(e)})
+        except (KeyError, FileNotFoundError) as e:
+            _push({"type": "error", "status": 404, "detail": str(e)})
+        except ValueError as e:
+            _push({"type": "error", "status": 422, "detail": str(e)})
+        except Exception:
+            logger.exception("Terjadi kesalahan saat mengekspor hasil streaming")
+            _push({"type": "error", "status": 500, "detail": "Terjadi kesalahan saat mengekspor hasil."})
+        finally:
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+
+    async def _event_gen():
+        task = asyncio.create_task(run_in_threadpool(_run_job))
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                yield item
+        finally:
+            await task
+
+    return StreamingResponse(
+        _event_gen(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/render")
+async def render_handwriting(
+    file: Optional[UploadFile] = File(None, description="Foto kertas (opsional jika paper_id diisi)"),
+    paper_id: Optional[str] = Form(None, description="ID kertas dari /api/detect-paper"),
+    text: str = Form("", description="Teks yang akan ditulis"),
+    style_name: str = Form("casual"),
+    ink_color: str = Form("#141450"),
+    ink_weight: str = Form("normal"),
+    seed: Optional[int] = Form(None),
+    paper_mode: str = Form("auto"),
+    start_line: Optional[int] = Form(None),
+    output_filename: Optional[str] = Form(None),
+    chaos: float = Form(1.0),
+    formats: Optional[str] = Form(None),
+    paper_filter: str = Form("none"),
+    filter_opacity: float = Form(1.0),
+    filter_contrast: float = Form(0.0),
+    filter_brightness: float = Form(0.0),
+    filter_shadows: float = Form(0.0),
+    filter_saturation: float = Form(0.0),
+    watermark: str = Form("false"),
+):
+    """Export full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
+    kwargs = await _prepare_single_kwargs(
+        file=file,
+        paper_id=paper_id,
+        text=text,
+        style_name=style_name,
+        ink_color=ink_color,
+        ink_weight=ink_weight,
+        seed=seed,
+        paper_mode=paper_mode,
+        start_line=start_line,
+        output_filename=output_filename,
+        chaos=chaos,
+        formats=formats,
+        paper_filter=paper_filter,
+        filter_opacity=filter_opacity,
+        filter_contrast=filter_contrast,
+        filter_brightness=filter_brightness,
+        filter_shadows=filter_shadows,
+        filter_saturation=filter_saturation,
+        watermark=watermark,
+    )
+
     try:
-        watermark_on = _parse_bool_flag(form.get("watermark"), False)
-        batch_res = await run_in_threadpool(
-            pipeline.run_batch,
-            pages=pages_cfg,
-            selected_formats=selected_formats,
-            files_by_index=files_by_index,
-            watermark=watermark_on,
-        )
-        fname = batch_res["filename"]
+        result = await run_in_threadpool(pipeline.run, **kwargs)
+        return JSONResponse(content=_format_single_result(result))
+    except NotAPaperError as e:
         return JSONResponse(
-            content={
-                "download_url": f"/api/output/{fname}",
-                "filename": fname,
-                "is_zip": batch_res["is_zip"],
-                "ext": batch_res["ext"],
-                "total_pages": batch_res["total_pages"],
-                "formats": batch_res["formats"],
-            }
+            status_code=422,
+            content={"detail": str(e), "code": "NOT_A_PAPER"},
         )
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    except Exception:
+        logger.exception("Terjadi kesalahan saat mengekspor hasil tunggal")
+        raise HTTPException(500, "Terjadi kesalahan saat mengekspor hasil.")
+
+
+@app.post("/api/render-stream")
+async def render_handwriting_stream(
+    file: Optional[UploadFile] = File(None),
+    paper_id: Optional[str] = Form(None),
+    text: str = Form(""),
+    style_name: str = Form("casual"),
+    ink_color: str = Form("#141450"),
+    ink_weight: str = Form("normal"),
+    seed: Optional[int] = Form(None),
+    paper_mode: str = Form("auto"),
+    start_line: Optional[int] = Form(None),
+    output_filename: Optional[str] = Form(None),
+    chaos: float = Form(1.0),
+    formats: Optional[str] = Form(None),
+    paper_filter: str = Form("none"),
+    filter_opacity: float = Form(1.0),
+    filter_contrast: float = Form(0.0),
+    filter_brightness: float = Form(0.0),
+    filter_shadows: float = Form(0.0),
+    filter_saturation: float = Form(0.0),
+    watermark: str = Form("false"),
+):
+    """Export tunggal dengan stream progres NDJSON realtime."""
+    kwargs = await _prepare_single_kwargs(
+        file=file,
+        paper_id=paper_id,
+        text=text,
+        style_name=style_name,
+        ink_color=ink_color,
+        ink_weight=ink_weight,
+        seed=seed,
+        paper_mode=paper_mode,
+        start_line=start_line,
+        output_filename=output_filename,
+        chaos=chaos,
+        formats=formats,
+        paper_filter=paper_filter,
+        filter_opacity=filter_opacity,
+        filter_contrast=filter_contrast,
+        filter_brightness=filter_brightness,
+        filter_shadows=filter_shadows,
+        filter_saturation=filter_saturation,
+        watermark=watermark,
+    )
+    return _stream_ndjson_export(
+        lambda cb: _format_single_result(pipeline.run(progress_cb=cb, **kwargs))
+    )
+
+
+@app.post("/api/render-batch")
+async def render_batch_endpoint(request: Request):
+    """Export banyak halaman kertas berurutan (1 kotak = 1 halaman PDF, atau ZIP)."""
+    kwargs = await _prepare_batch_kwargs(request)
+    try:
+        batch_res = await run_in_threadpool(pipeline.run_batch, **kwargs)
+        return JSONResponse(content=_format_batch_result(batch_res))
     except NotAPaperError as e:
         return JSONResponse(status_code=422, content={"detail": str(e), "code": "NOT_A_PAPER"})
     except FileNotFoundError as e:
@@ -476,6 +617,15 @@ async def render_batch_endpoint(request: Request):
     except Exception:
         logger.exception("Terjadi kesalahan saat mengekspor kumpulan halaman")
         raise HTTPException(500, "Terjadi kesalahan saat mengekspor kumpulan halaman.")
+
+
+@app.post("/api/render-batch-stream")
+async def render_batch_stream_endpoint(request: Request):
+    """Export batch banyak halaman dengan stream progres NDJSON realtime."""
+    kwargs = await _prepare_batch_kwargs(request)
+    return _stream_ndjson_export(
+        lambda cb: _format_batch_result(pipeline.run_batch(progress_cb=cb, **kwargs))
+    )
 
 
 @app.get("/api/output/{filename}")

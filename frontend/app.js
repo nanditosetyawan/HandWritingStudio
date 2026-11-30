@@ -172,6 +172,15 @@ const els = {
   formatCounter: document.getElementById("format-counter"),
   downloadModeHint: document.getElementById("download-mode-hint"),
   downloadErrorBox: document.getElementById("download-error-box"),
+  downloadProgressModal: document.getElementById("download-progress-modal"),
+  dlProgCard: document.getElementById("dl-prog-card"),
+  dlProgTitle: document.getElementById("dl-prog-title"),
+  dlProgMsg: document.getElementById("dl-prog-msg"),
+  dlProgPct: document.getElementById("dl-prog-pct"),
+  dlProgTrack: document.getElementById("dl-prog-track"),
+  dlProgFill: document.getElementById("dl-prog-fill"),
+  dlProgMeta: document.getElementById("dl-prog-meta"),
+  dlProgStage: document.getElementById("dl-prog-stage"),
   notPaperModal: document.getElementById("not-paper-modal"),
   notPaperReason: document.getElementById("not-paper-reason"),
   btnCloseNotPaper: document.getElementById("btn-close-not-paper"),
@@ -1368,6 +1377,177 @@ function closeDownloadModal() {
   els.downloadModal.classList.add("hidden");
 }
 
+const DL_STAGE_LABELS = {
+  init: "Memulai",
+  render: "Render Tinta",
+  composite: "Komposisi",
+  watermark: "Watermark",
+  encode: "Ekspor File",
+  zip: "Kemas ZIP",
+  download: "Mengunduh",
+  done: "Selesai",
+};
+
+let dlProgCurrentPct = 0;
+
+function openDownloadProgressModal(metaText) {
+  if (!els.downloadProgressModal) return;
+  dlProgCurrentPct = 0;
+  if (els.dlProgCard) els.dlProgCard.classList.remove("is-complete");
+  if (els.dlProgTitle) els.dlProgTitle.textContent = "Menyiapkan Unduhan";
+  if (els.dlProgMeta) els.dlProgMeta.textContent = metaText || "—";
+  updateDownloadProgress(2, "Menghubungi server...", "init");
+  els.downloadModal.classList.add("hidden");
+  els.downloadProgressModal.classList.remove("hidden");
+}
+
+function updateDownloadProgress(percent, message, stage = "render") {
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  const pct = Math.max(dlProgCurrentPct, clamped);
+  dlProgCurrentPct = pct;
+  if (els.dlProgFill) els.dlProgFill.style.width = `${pct}%`;
+  if (els.dlProgTrack) els.dlProgTrack.setAttribute("aria-valuenow", String(pct));
+  if (els.dlProgPct) els.dlProgPct.textContent = `${pct}%`;
+  if (message && els.dlProgMsg) els.dlProgMsg.textContent = message;
+  if (els.dlProgStage) els.dlProgStage.textContent = DL_STAGE_LABELS[stage] || "Memproses";
+}
+
+async function finishDownloadProgressModal(message = "File berhasil diunduh!") {
+  if (!els.downloadProgressModal) return;
+  updateDownloadProgress(100, message, "done");
+  if (els.dlProgTitle) els.dlProgTitle.textContent = "Unduhan Selesai";
+  if (els.dlProgCard) els.dlProgCard.classList.add("is-complete");
+  await new Promise((resolve) => setTimeout(resolve, 560));
+  closeDownloadProgressModal();
+}
+
+function closeDownloadProgressModal() {
+  if (!els.downloadProgressModal) return;
+  els.downloadProgressModal.classList.add("hidden");
+  if (els.dlProgCard) els.dlProgCard.classList.remove("is-complete");
+}
+
+async function postFormWithProgressStream(url, formData, onProgress) {
+  const res = await fetch(url, { method: "POST", body: formData });
+  if (!res.ok) {
+    let errBody = null;
+    try {
+      errBody = await res.json();
+    } catch {
+      /* ignore */
+    }
+    const err = new Error((errBody && errBody.detail) || `Gagal memproses unduhan (${res.status})`);
+    err.status = res.status;
+    err.code = errBody && errBody.code;
+    throw err;
+  }
+
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const data = await res.json();
+    return data;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let finalResult = null;
+
+  const processLine = (rawLine) => {
+    const line = rawLine.trim();
+    if (!line) return;
+    let ev;
+    try {
+      ev = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (ev.type === "progress") {
+      const mappedPct = 4 + (Number(ev.percent || 0) * 0.86);
+      if (onProgress) onProgress(mappedPct, ev.message || "Memproses...", ev.stage || "render");
+    } else if (ev.type === "error") {
+      const err = new Error(ev.detail || "Gagal memproses ekspor");
+      err.status = ev.status || 500;
+      err.code = ev.code;
+      throw err;
+    } else if (ev.type === "done") {
+      finalResult = ev.result;
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let nlIdx;
+    while ((nlIdx = buffer.indexOf("\n")) !== -1) {
+      const chunkLine = buffer.slice(0, nlIdx);
+      buffer = buffer.slice(nlIdx + 1);
+      processLine(chunkLine);
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) processLine(buffer);
+
+  if (!finalResult) {
+    throw new Error("Respons unduhan tidak lengkap dari server.");
+  }
+  return finalResult;
+}
+
+async function downloadFileWithProgress(url, downloadName, onProgress) {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Gagal mengunduh file (${res.status}).`);
+  }
+
+  if (!res.body || typeof res.body.getReader !== "function") {
+    if (onProgress) onProgress(98, "Menyimpan file ke perangkat...");
+    const blob = await res.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = blobUrl;
+    a.download = downloadName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+    return;
+  }
+
+  const totalBytes = Number(res.headers.get("Content-Length") || 0);
+  const reader = res.body.getReader();
+  const chunks = [];
+  let loaded = 0;
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.byteLength;
+    if (onProgress) {
+      if (totalBytes > 0) {
+        const dlFrac = Math.min(1, loaded / totalBytes);
+        const pct = 90 + dlFrac * 9;
+        const mbDone = (loaded / (1024 * 1024)).toFixed(1);
+        const mbTot = (totalBytes / (1024 * 1024)).toFixed(1);
+        onProgress(pct, `Mengunduh file (${mbDone} / ${mbTot} MB)...`);
+      } else {
+        onProgress(95, "Mengunduh file ke perangkat...");
+      }
+    }
+  }
+
+  const blob = new Blob(chunks, { type: res.headers.get("Content-Type") || "application/octet-stream" });
+  const blobUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = blobUrl;
+  a.download = downloadName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+}
+
 async function downloadAsImage() {
   const readyPages = getReadyPagesForExport();
   if (readyPages.length === 0 || state.downloadInFlight) return;
@@ -1381,8 +1561,12 @@ async function downloadAsImage() {
   els.btnConfirmDownload.disabled = true;
   els.btnCancelDownload.disabled = true;
   els.btnCloseDownload.disabled = true;
-  els.btnConfirmDownload.textContent =
-    selected.length >= 2 || readyPages.length >= 2 ? "Menyiapkan file..." : "Menyiapkan...";
+
+  const fmtNames = selected.map((f) => f.toUpperCase()).join(" + ");
+  const metaText = readyPages.length > 1
+    ? `${readyPages.length} Halaman · ${fmtNames}`
+    : `1 Halaman · ${fmtNames}`;
+  openDownloadProgressModal(metaText);
 
   let ok = false;
   try {
@@ -1417,12 +1601,17 @@ async function downloadAsImage() {
         return fd;
       };
 
-      let res = await fetch("/api/render", { method: "POST", body: buildSingleForm(false) });
-      if (res.status === 404 && p.paperId && p.file) {
-        res = await fetch("/api/render", { method: "POST", body: buildSingleForm(true) });
+      let data;
+      try {
+        data = await postFormWithProgressStream("/api/render-stream", buildSingleForm(false), updateDownloadProgress);
+      } catch (err) {
+        if (err && err.status === 404 && p.paperId && p.file) {
+          updateDownloadProgress(5, "Mengunggah ulang kertas...", "init");
+          data = await postFormWithProgressStream("/api/render-stream", buildSingleForm(true), updateDownloadProgress);
+        } else {
+          throw err;
+        }
       }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Gagal export hasil");
 
       const ext = selected.length >= 2 ? "zip" : selected[0];
       url =
@@ -1465,12 +1654,17 @@ async function downloadAsImage() {
         return fd;
       };
 
-      let res = await fetch("/api/render-batch", { method: "POST", body: buildBatchForm(false) });
-      if (res.status === 404 && readyPages.some((p) => p.file)) {
-        res = await fetch("/api/render-batch", { method: "POST", body: buildBatchForm(true) });
+      let data;
+      try {
+        data = await postFormWithProgressStream("/api/render-batch-stream", buildBatchForm(false), updateDownloadProgress);
+      } catch (err) {
+        if (err && err.status === 404 && readyPages.some((p) => p.file)) {
+          updateDownloadProgress(5, "Mengunggah ulang kertas halaman...", "init");
+          data = await postFormWithProgressStream("/api/render-batch-stream", buildBatchForm(true), updateDownloadProgress);
+        } else {
+          throw err;
+        }
       }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Gagal export banyak halaman");
 
       url = data.download_url;
       downloadName = data.filename || `handwriting.${data.ext || "pdf"}`;
@@ -1478,14 +1672,16 @@ async function downloadAsImage() {
 
     if (!url) throw new Error("File unduhan tidak tersedia dari server.");
 
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = downloadName;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    updateDownloadProgress(91, "Mengunduh file ke perangkat...", "download");
+    await downloadFileWithProgress(url, downloadName, (pct, msg) => {
+      updateDownloadProgress(pct, msg, "download");
+    });
+
+    await finishDownloadProgressModal("File berhasil disiapkan & diunduh!");
     ok = true;
   } catch (err) {
+    closeDownloadProgressModal();
+    els.downloadModal.classList.remove("hidden");
     showDownloadError(err.message);
   } finally {
     state.downloadInFlight = false;

@@ -13,10 +13,36 @@ import uuid
 import datetime
 import zipfile
 from pathlib import Path
-from typing import List, Tuple, Optional, Sequence
+from typing import Callable, List, Tuple, Optional, Sequence
 from PIL import Image, ImageFilter
 
 from watermark import apply_watermark
+
+
+def _emit_progress(
+    cb: Optional[Callable[[dict], None]],
+    percent: float,
+    stage: str,
+    message: str,
+    current_page: Optional[int] = None,
+    total_pages: Optional[int] = None,
+) -> None:
+    if cb is None:
+        return
+    try:
+        payload = {
+            "type": "progress",
+            "percent": int(max(0, min(100, round(percent)))),
+            "stage": stage,
+            "message": message,
+        }
+        if current_page is not None:
+            payload["current_page"] = int(current_page)
+        if total_pages is not None:
+            payload["total_pages"] = int(total_pages)
+        cb(payload)
+    except Exception:
+        pass
 
 OUTPUT_DIR = Path(__file__).parent.parent / "output"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -91,20 +117,26 @@ def compose(
     output_filename: Optional[str] = None,
     jpeg_quality: int = 97,
     watermark: bool = False,
+    progress_cb: Optional[Callable[[dict], None]] = None,
 ) -> Path:
     """Composite dan simpan hasil HD ke folder output/ (JPG + PNG + PDF)."""
+    _emit_progress(progress_cb, 62, "composite", "Menggabungkan tulisan dengan kertas...")
     result_rgb = _build_composited_image(paper_img, rendered_lines)
     if watermark:
+        _emit_progress(progress_cb, 72, "watermark", "Menambahkan lapisan watermark...")
         result_rgb = apply_watermark(result_rgb)
 
     output_filename = _safe_output_stem(output_filename, prefix="result")
 
+    _emit_progress(progress_cb, 80, "encode", "Menyimpan gambar JPG HD...")
     out_path = OUTPUT_DIR / f"{output_filename}.jpg"
     result_rgb.save(str(out_path), "JPEG", quality=jpeg_quality, subsampling=0, optimize=True)
 
+    _emit_progress(progress_cb, 86, "encode", "Menyimpan gambar PNG lossless...")
     png_path = OUTPUT_DIR / f"{output_filename}.png"
     result_rgb.save(str(png_path), "PNG", compress_level=6)
 
+    _emit_progress(progress_cb, 92, "encode", "Menyusun dokumen PDF...")
     pdf_path = OUTPUT_DIR / f"{output_filename}.pdf"
     result_rgb.save(str(pdf_path), "PDF", resolution=200.0, quality=jpeg_quality, subsampling=0)
 
@@ -140,6 +172,7 @@ def compose_batch(
     output_stem: Optional[str] = None,
     jpeg_quality: int = 97,
     watermark: bool = False,
+    progress_cb: Optional[Callable[[dict], None]] = None,
 ) -> dict:
     """
     Export kumpulan halaman terurut (`1..N`) ke PDF multi-halaman dan/atau PNG/JPG.
@@ -167,9 +200,23 @@ def compose_batch(
 
     output_stem = _safe_output_stem(output_stem, prefix="handwriting")
 
-    export_pages = [apply_watermark(im) for im in rgb_pages] if watermark else list(rgb_pages)
+    n_pages = len(rgb_pages)
+    if watermark:
+        export_pages: List[Image.Image] = []
+        for w_idx, im in enumerate(rgb_pages, start=1):
+            pct = 68 + (w_idx / max(n_pages, 1)) * 10
+            _emit_progress(
+                progress_cb,
+                pct,
+                "watermark",
+                f"Menambahkan watermark ({w_idx}/{n_pages})...",
+                current_page=w_idx,
+                total_pages=n_pages,
+            )
+            export_pages.append(apply_watermark(im))
+    else:
+        export_pages = list(rgb_pages)
 
-    n_pages = len(export_pages)
     is_single_page = n_pages == 1
     multi_formats = len(valid) >= 2
     idx_pad = max(2, len(str(n_pages)))
@@ -178,6 +225,12 @@ def compose_batch(
     temp_files: List[Path] = []
 
     if "pdf" in valid:
+        _emit_progress(
+            progress_cb,
+            80,
+            "encode",
+            f"Menyusun dokumen PDF ({n_pages} halaman)..." if n_pages > 1 else "Menyusun dokumen PDF...",
+        )
         pdf_path = OUTPUT_DIR / f"{output_stem}.pdf"
         # Hindari duplikasi salinan gambar full-res bila sudah berformat RGB
         rgb_list = [im if im.mode == "RGB" else im.convert("RGB") for im in export_pages]
@@ -197,11 +250,11 @@ def compose_batch(
         top_items.append((pdf_path, pdf_arc))
         temp_files.append(pdf_path)
 
-    for img_fmt in ("png", "jpg"):
-        if img_fmt not in valid:
-            continue
-
+    img_fmts = [f for f in ("png", "jpg") if f in valid]
+    for fmt_pos, img_fmt in enumerate(img_fmts):
+        fmt_upper = img_fmt.upper()
         if is_single_page:
+            _emit_progress(progress_cb, 86 + fmt_pos * 4, "encode", f"Menyimpan gambar {fmt_upper}...")
             rgb = export_pages[0] if export_pages[0].mode == "RGB" else export_pages[0].convert("RGB")
             fname = f"{output_stem}.{img_fmt}"
             fpath = OUTPUT_DIR / fname
@@ -214,7 +267,18 @@ def compose_batch(
             continue
 
         fmt_disk_files: List[Tuple[Path, str]] = []
+        base_pct = 82 if "pdf" in valid else 76
+        fmt_span = (92 - base_pct) / max(len(img_fmts), 1)
+        fmt_start = base_pct + fmt_pos * fmt_span
         for idx, page_im in enumerate(export_pages, start=1):
+            _emit_progress(
+                progress_cb,
+                fmt_start + (idx / max(n_pages, 1)) * fmt_span,
+                "encode",
+                f"Mengekspor {fmt_upper} halaman {idx}/{n_pages}...",
+                current_page=idx,
+                total_pages=n_pages,
+            )
             rgb = page_im if page_im.mode == "RGB" else page_im.convert("RGB")
             seq_name = f"{idx:0{idx_pad}d}.{img_fmt}"
             disk_path = OUTPUT_DIR / f"{output_stem}_{seq_name}"
@@ -226,6 +290,7 @@ def compose_batch(
             temp_files.append(disk_path)
 
         if multi_formats:
+            _emit_progress(progress_cb, 93, "zip", f"Mengemas arsip {img_fmt}.zip...")
             # Lebih dari 1 format -> zip dulu semua gambar format ini menjadi png.zip / jpg.zip
             fmt_zip_path = OUTPUT_DIR / f"{output_stem}_{img_fmt}.zip"
             with zipfile.ZipFile(fmt_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as inner_zf:
@@ -254,6 +319,7 @@ def compose_batch(
             "formats": valid,
         }
 
+    _emit_progress(progress_cb, 95, "zip", "Mengemas arsip ZIP akhir...")
     zip_path = OUTPUT_DIR / f"{output_stem}.zip"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for fpath, arcname in top_items:
