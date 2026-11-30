@@ -5,11 +5,14 @@ pipeline.py  (v4 — Pre-scaled Live Preview Cache + Disk Fallback + Fast Render
 
 from __future__ import annotations
 import hashlib
-import pickle
+import json
+import re
 import tempfile
+import threading
 from collections import OrderedDict
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
+import cv2
 from PIL import Image
 
 from paper_detector import detect_paper, PaperDetectionResult
@@ -29,9 +32,24 @@ from composer import (
 
 
 _MAX_CACHE = 8
+_MAX_DISK_CACHE = 40
+MAX_BATCH_PAGES = 25
+MAX_TEXT_CHARS = 15_000
+_VALID_PAPER_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+_VALID_HEX_COLOR_RE = re.compile(r"^#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+
+_CACHE_LOCK = threading.RLock()
 _PAPER_CACHE: OrderedDict[str, dict] = OrderedDict()
-_DISK_CACHE_DIR = Path(tempfile.gettempdir()) / "hw_paper_cache_v5"
+_DISK_CACHE_DIR = Path(tempfile.gettempdir()) / "hw_paper_cache_v6"
 _DISK_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _is_valid_paper_id(paper_id: Optional[str]) -> bool:
+    return bool(paper_id and _VALID_PAPER_ID_RE.fullmatch(paper_id))
+
+
+def has_cached_paper(paper_id: Optional[str]) -> bool:
+    return _cache_get(paper_id) is not None if paper_id else False
 
 
 def _make_paper_id(image_bytes: bytes, paper_mode: str) -> str:
@@ -68,36 +86,116 @@ def _build_preview_bundle(warped_bgr, line_regions: List[LineRegion], max_size: 
     return preview_pil, scaled_regions
 
 
-def _cache_put(paper_id: str, entry: dict) -> None:
-    if paper_id in _PAPER_CACHE:
-        _PAPER_CACHE.move_to_end(paper_id)
-    _PAPER_CACHE[paper_id] = entry
-    while len(_PAPER_CACHE) > _MAX_CACHE:
-        _PAPER_CACHE.popitem(last=False)
+def _serialize_regions(regions: List[LineRegion]) -> list:
+    return [
+        {
+            "y_start": r.y_start,
+            "y_end": r.y_end,
+            "x_start": r.x_start,
+            "x_end": r.x_end,
+            "confidence": float(r.confidence),
+            "index": int(r.index),
+            "y_baseline": int(r.y_baseline),
+            "curve_points": [[int(px), float(py)] for px, py in r.curve_points],
+        }
+        for r in regions
+    ]
 
-    try:
-        cache_file = _DISK_CACHE_DIR / f"{paper_id}.pkl"
-        with open(cache_file, "wb") as f:
-            pickle.dump(entry, f, protocol=pickle.HIGHEST_PROTOCOL)
-    except Exception:
-        pass
+
+def _deserialize_regions(raw_list: list) -> List[LineRegion]:
+    return [
+        LineRegion(
+            y_start=int(item["y_start"]),
+            y_end=int(item["y_end"]),
+            x_start=int(item["x_start"]),
+            x_end=int(item["x_end"]),
+            confidence=float(item["confidence"]),
+            index=int(item["index"]),
+            y_baseline=int(item["y_baseline"]),
+            curve_points=[(int(p[0]), float(p[1])) for p in item.get("curve_points", [])],
+        )
+        for item in raw_list
+    ]
 
 
-def _cache_get(paper_id: str) -> Optional[dict]:
-    entry = _PAPER_CACHE.get(paper_id)
-    if entry is not None:
-        _PAPER_CACHE.move_to_end(paper_id)
-        return entry
-
-    cache_file = _DISK_CACHE_DIR / f"{paper_id}.pkl"
-    if cache_file.exists():
+def _prune_disk_cache() -> None:
+    """Pertahankan ukuran disk cache tetap aman (maks `_MAX_DISK_CACHE` pasang file)."""
+    meta_files = sorted(
+        _DISK_CACHE_DIR.glob("*.json"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for stale in meta_files[_MAX_DISK_CACHE:]:
         try:
-            with open(cache_file, "rb") as f:
-                entry = pickle.load(f)
-            _PAPER_CACHE[paper_id] = entry
-            return entry
+            stale.unlink(missing_ok=True)
+            stale.with_suffix(".png").unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _cache_put(paper_id: str, entry: dict) -> None:
+    if not _is_valid_paper_id(paper_id):
+        raise ValueError("paper_id tidak valid.")
+    with _CACHE_LOCK:
+        if paper_id in _PAPER_CACHE:
+            _PAPER_CACHE.move_to_end(paper_id)
+        _PAPER_CACHE[paper_id] = entry
+        while len(_PAPER_CACHE) > _MAX_CACHE:
+            _PAPER_CACHE.popitem(last=False)
+
+        # Simpan ke disk memakai format non-pickle yang aman (PNG + JSON)
+        try:
+            img_file = _DISK_CACHE_DIR / f"{paper_id}.png"
+            meta_file = _DISK_CACHE_DIR / f"{paper_id}.json"
+            if cv2.imwrite(str(img_file), entry["warped"]):
+                meta = {
+                    "paper_confidence": float(entry["paper_confidence"]),
+                    "paper_method": str(entry["paper_method"]),
+                    "paper_preview_b64": str(entry["paper_preview_b64"]),
+                    "paper_mode": str(entry["paper_mode"]),
+                    "line_regions": _serialize_regions(entry["line_regions"]),
+                }
+                meta_file.write_text(json.dumps(meta), encoding="utf-8")
+                _prune_disk_cache()
         except Exception:
-            return None
+            pass
+
+
+def _cache_get(paper_id: Optional[str]) -> Optional[dict]:
+    if not _is_valid_paper_id(paper_id):
+        return None
+    with _CACHE_LOCK:
+        entry = _PAPER_CACHE.get(paper_id)
+        if entry is not None:
+            _PAPER_CACHE.move_to_end(paper_id)
+            return entry
+
+        img_file = _DISK_CACHE_DIR / f"{paper_id}.png"
+        meta_file = _DISK_CACHE_DIR / f"{paper_id}.json"
+        if img_file.exists() and meta_file.exists():
+            try:
+                warped = cv2.imread(str(img_file), cv2.IMREAD_COLOR)
+                if warped is None:
+                    return None
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                line_regions = _deserialize_regions(meta["line_regions"])
+                preview_pil, preview_regions = _build_preview_bundle(warped, line_regions)
+                entry = {
+                    "warped": warped,
+                    "preview_pil": preview_pil,
+                    "preview_regions": preview_regions,
+                    "paper_confidence": float(meta["paper_confidence"]),
+                    "paper_method": str(meta["paper_method"]),
+                    "paper_preview_b64": str(meta["paper_preview_b64"]),
+                    "line_regions": line_regions,
+                    "paper_mode": str(meta["paper_mode"]),
+                }
+                _PAPER_CACHE[paper_id] = entry
+                while len(_PAPER_CACHE) > _MAX_CACHE:
+                    _PAPER_CACHE.popitem(last=False)
+                return entry
+            except Exception:
+                return None
     return None
 
 
@@ -208,13 +306,18 @@ def render_live(
     eff_shadows = _safe_unit(filter_shadows, -1.0, 1.0, 0.0)
     eff_saturation = _safe_unit(filter_saturation, -1.0, 1.0, 0.0)
 
-    render_key = (text or "", style_name, ink_color_hex, seed, eff_start, ink_weight, clamped_chaos)
-    if cached.get("_last_live_key") == render_key and cached.get("_last_live_lines") is not None:
-        rendered_lines = cached["_last_live_lines"]
+    safe_text = (text or "")[:MAX_TEXT_CHARS]
+    render_key = (safe_text, style_name, ink_color_hex, seed, eff_start, ink_weight, clamped_chaos)
+    with _CACHE_LOCK:
+        cached_hit = cached.get("_last_live_key") == render_key and cached.get("_last_live_lines") is not None
+        cached_lines = cached["_last_live_lines"] if cached_hit else None
+
+    if cached_hit:
+        rendered_lines = cached_lines
     else:
-        if text and text.strip():
+        if safe_text.strip():
             rendered_lines = render_text_to_lines(
-                text=text,
+                text=safe_text,
                 line_regions=preview_regions,
                 style=style,
                 ink_color=ink_color,
@@ -226,8 +329,9 @@ def render_live(
             )
         else:
             rendered_lines = []
-        cached["_last_live_key"] = render_key
-        cached["_last_live_lines"] = rendered_lines
+        with _CACHE_LOCK:
+            cached["_last_live_key"] = render_key
+            cached["_last_live_lines"] = rendered_lines
 
     filtered_preview = apply_paper_filter(
         preview_pil,
@@ -279,6 +383,10 @@ def _render_fullres_page_image(
 
     if cached is None:
         if image_bytes is None:
+            if paper_id:
+                raise FileNotFoundError(
+                    f"paper_id '{paper_id}' tidak ada di cache. Silakan kirim ulang gambar."
+                )
             raise ValueError("Harus menyertakan file gambar atau paper_id yang valid.")
         det = detect_only(image_bytes, paper_mode=paper_mode, start_line=start_line)
         cached = _cache_get(det["paper_id"])
@@ -421,18 +529,27 @@ def run_batch(
     """Render beberapa halaman kertas independen berurutan menjadi PDF multi-halaman / ZIP."""
     if not pages:
         raise ValueError("Tidak ada halaman kertas yang siap diekspor.")
+    if len(pages) > MAX_BATCH_PAGES:
+        raise ValueError(f"Maksimal {MAX_BATCH_PAGES} halaman per ekspor batch.")
 
     files_map = files_by_index or {}
     rgb_pages: List[Image.Image] = []
     for idx, cfg in enumerate(pages):
         raw_seed = cfg.get("seed")
-        seed_val = int(raw_seed) if raw_seed not in (None, "", "null") else None
+        try:
+            seed_val = int(raw_seed) if raw_seed not in (None, "", "null") else None
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"Seed variasi halaman ke-{idx + 1} harus berupa bilangan bulat.") from e
+
         raw_start = cfg.get("start_line")
-        start_val = int(raw_start) if raw_start not in (None, "", "null") else None
+        try:
+            start_val = int(raw_start) if raw_start not in (None, "", "null") else None
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"Baris mulai halaman ke-{idx + 1} harus berupa bilangan bulat.") from e
 
         page_data = _render_fullres_page_image(
             image_bytes=files_map.get(idx),
-            text=str(cfg.get("text") or ""),
+            text=str(cfg.get("text") or "")[:MAX_TEXT_CHARS],
             style_name=str(cfg.get("style_name") or "casual"),
             ink_color_hex=str(cfg.get("ink_color") or "#141450"),
             seed=seed_val,
@@ -458,10 +575,12 @@ def run_batch(
 
 
 def _hex_to_rgb(hex_color: str) -> Tuple[int, int, int]:
-    hex_color = hex_color.lstrip("#")
-    if len(hex_color) == 3:
-        hex_color = "".join(c * 2 for c in hex_color)
-    r = int(hex_color[0:2], 16)
-    g = int(hex_color[2:4], 16)
-    b = int(hex_color[4:6], 16)
+    if not isinstance(hex_color, str) or not _VALID_HEX_COLOR_RE.fullmatch(hex_color.strip()):
+        raise ValueError("Format hex warna tidak valid (gunakan #RGB atau #RRGGBB).")
+    cleaned = hex_color.strip().lstrip("#")
+    if len(cleaned) == 3:
+        cleaned = "".join(c * 2 for c in cleaned)
+    r = int(cleaned[0:2], 16)
+    g = int(cleaned[2:4], 16)
+    b = int(cleaned[4:6], 16)
     return (r, g, b)

@@ -14,6 +14,7 @@ Endpoints:
 """
 
 import json
+import logging
 import os
 import sys
 from pathlib import Path
@@ -21,14 +22,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.formparsers import MultiPartException
 from typing import Optional
 
 import pipeline
 from paper_detector import NotAPaperError
 from style_manager import list_styles_meta
+
+logger = logging.getLogger("handwriting.api")
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 OUTPUT_DIR = Path(__file__).parent.parent / "output"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -50,10 +56,37 @@ app.add_middleware(
         "http://127.0.0.1:8000",
     ],
     allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+async def _read_bounded_upload(upload: UploadFile, max_bytes: int = MAX_UPLOAD_BYTES) -> bytes:
+    """Baca file upload secara bertahap dengan batas ukuran agar RAM aman."""
+    chunks = []
+    total = 0
+    while True:
+        chunk = await upload.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                413,
+                f"Ukuran file gambar melebihi batas maksimal ({max_bytes // (1024 * 1024)} MB).",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _validate_text_length(text: str, page_num: Optional[int] = None) -> None:
+    if len(text or "") > pipeline.MAX_TEXT_CHARS:
+        prefix = f"Teks halaman ke-{page_num}" if page_num is not None else "Teks"
+        raise HTTPException(
+            400,
+            f"{prefix} melebihi batas maksimal {pipeline.MAX_TEXT_CHARS} karakter.",
+        )
 
 
 @app.middleware("http")
@@ -111,7 +144,9 @@ async def random_seed_endpoint(
         style = pipeline.load_style(style_name)
     except FileNotFoundError:
         style = pipeline.load_style("casual")
-    seed, wildness = pipeline.pick_filtered_seed(style, chaos=clamped_chaos)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    seed, wildness = await run_in_threadpool(pipeline.pick_filtered_seed, style, chaos=clamped_chaos)
     return {
         "seed": seed,
         "wildness": round(wildness, 3),
@@ -129,20 +164,28 @@ async def detect_paper_endpoint(
     if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(400, "File harus berupa gambar (JPG/PNG).")
 
-    image_bytes = await file.read()
+    image_bytes = await _read_bounded_upload(file)
     if len(image_bytes) == 0:
         raise HTTPException(400, "File gambar kosong.")
 
     try:
-        result = pipeline.detect_only(image_bytes, paper_mode=mode, start_line=start_line)
+        result = await run_in_threadpool(
+            pipeline.detect_only,
+            image_bytes,
+            paper_mode=mode,
+            start_line=start_line,
+        )
         return JSONResponse(content=result)
     except NotAPaperError as e:
         return JSONResponse(
             status_code=422,
             content={"detail": str(e), "code": "NOT_A_PAPER"},
         )
-    except Exception as e:
-        raise HTTPException(500, f"Gagal deteksi kertas: {str(e)}")
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    except Exception:
+        logger.exception("Gagal mendeteksi kertas")
+        raise HTTPException(500, "Gagal mendeteksi kertas.")
 
 
 @app.post("/api/render-live")
@@ -167,6 +210,7 @@ async def render_live_endpoint(
         raise HTTPException(400, "ink_weight harus 'thin', 'normal', atau 'bold'.")
     if paper_filter not in pipeline.VALID_FILTERS:
         raise HTTPException(400, "Preset filter tidak valid.")
+    _validate_text_length(text)
     try:
         pipeline._hex_to_rgb(ink_color)
     except Exception:
@@ -180,7 +224,8 @@ async def render_live_endpoint(
     clamped_saturation = pipeline._safe_unit(filter_saturation, -1.0, 1.0, 0.0)
 
     try:
-        result = pipeline.render_live(
+        result = await run_in_threadpool(
+            pipeline.render_live,
             paper_id=paper_id,
             text=text,
             style_name=style_name,
@@ -197,13 +242,17 @@ async def render_live_endpoint(
             filter_saturation=clamped_saturation,
         )
         return JSONResponse(content=result)
-    except KeyError as e:
-        raise HTTPException(404, str(e))
-    except FileNotFoundError as e:
+    except NotAPaperError as e:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": str(e), "code": "NOT_A_PAPER"},
+        )
+    except (KeyError, FileNotFoundError) as e:
         raise HTTPException(404, str(e))
     except ValueError as e:
         raise HTTPException(422, str(e))
     except Exception:
+        logger.exception("Terjadi kesalahan saat merender pratinjau live")
         raise HTTPException(500, "Terjadi kesalahan saat merender pratinjau.")
 
 
@@ -233,11 +282,13 @@ async def render_handwriting(
         raise HTTPException(400, "ink_weight harus 'thin', 'normal', atau 'bold'.")
     if paper_filter not in pipeline.VALID_FILTERS:
         raise HTTPException(400, "Preset filter tidak valid.")
+    _validate_text_length(text)
+
     image_bytes = None
     if file is not None:
         if not file.content_type or not file.content_type.startswith("image/"):
             raise HTTPException(400, "File harus berupa gambar (JPG/PNG).")
-        image_bytes = await file.read()
+        image_bytes = await _read_bounded_upload(file)
         if len(image_bytes) == 0:
             image_bytes = None
 
@@ -265,7 +316,8 @@ async def render_handwriting(
                 selected_formats.append(fmt)
 
     try:
-        result = pipeline.run(
+        result = await run_in_threadpool(
+            pipeline.run,
             image_bytes=image_bytes,
             text=text,
             style_name=style_name,
@@ -296,18 +348,32 @@ async def render_handwriting(
             result["download_zip"] = f"/api/output/{fname_zip}"
         return JSONResponse(content=result)
 
+    except NotAPaperError as e:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": str(e), "code": "NOT_A_PAPER"},
+        )
     except FileNotFoundError as e:
         raise HTTPException(404, str(e))
     except ValueError as e:
         raise HTTPException(422, str(e))
     except Exception:
+        logger.exception("Terjadi kesalahan saat mengekspor hasil tunggal")
         raise HTTPException(500, "Terjadi kesalahan saat mengekspor hasil.")
 
 
 @app.post("/api/render-batch")
 async def render_batch_endpoint(request: Request):
     """Export banyak halaman kertas berurutan (1 kotak = 1 halaman PDF, atau ZIP)."""
-    form = await request.form()
+    try:
+        form = await request.form(
+            max_files=pipeline.MAX_BATCH_PAGES + 5,
+            max_fields=pipeline.MAX_BATCH_PAGES + 20,
+            max_part_size=2 * 1024 * 1024,
+        )
+    except MultiPartException as e:
+        raise HTTPException(400, f"Data upload batch melebihi batas atau tidak valid: {e}")
+
     raw_pages = form.get("pages_json")
     raw_formats = form.get("formats") or "pdf"
 
@@ -321,6 +387,11 @@ async def render_batch_endpoint(request: Request):
 
     if not isinstance(pages_cfg, list) or len(pages_cfg) == 0:
         raise HTTPException(400, "Minimal harus ada 1 halaman kertas untuk diekspor.")
+    if len(pages_cfg) > pipeline.MAX_BATCH_PAGES:
+        raise HTTPException(
+            422,
+            f"Maksimal {pipeline.MAX_BATCH_PAGES} halaman per ekspor batch.",
+        )
 
     selected_formats = []
     seen = set()
@@ -336,6 +407,7 @@ async def render_batch_endpoint(request: Request):
     for idx, cfg in enumerate(pages_cfg):
         if not isinstance(cfg, dict):
             raise HTTPException(400, f"Konfigurasi halaman ke-{idx + 1} tidak valid.")
+        _validate_text_length(str(cfg.get("text") or ""), idx + 1)
         ink_w = str(cfg.get("ink_weight") or "normal")
         if ink_w not in ("thin", "normal", "bold"):
             raise HTTPException(400, f"Ketebalan tinta halaman ke-{idx + 1} tidak valid.")
@@ -347,14 +419,21 @@ async def render_batch_endpoint(request: Request):
         except Exception:
             raise HTTPException(400, f"Warna tinta halaman ke-{idx + 1} tidak valid.")
 
+        if pipeline.has_cached_paper(cfg.get("paper_id")):
+            continue
+
         upload_field = form.get(f"file_{idx}")
         if upload_field is not None and hasattr(upload_field, "read"):
-            raw_bytes = await upload_field.read()
+            ctype = getattr(upload_field, "content_type", None)
+            if ctype and not ctype.startswith("image/"):
+                raise HTTPException(400, f"File halaman ke-{idx + 1} harus berupa gambar (JPG/PNG).")
+            raw_bytes = await _read_bounded_upload(upload_field)
             if raw_bytes:
                 files_by_index[idx] = raw_bytes
 
     try:
-        batch_res = pipeline.run_batch(
+        batch_res = await run_in_threadpool(
+            pipeline.run_batch,
             pages=pages_cfg,
             selected_formats=selected_formats,
             files_by_index=files_by_index,
@@ -377,13 +456,19 @@ async def render_batch_endpoint(request: Request):
     except ValueError as e:
         raise HTTPException(422, str(e))
     except Exception:
+        logger.exception("Terjadi kesalahan saat mengekspor kumpulan halaman")
         raise HTTPException(500, "Terjadi kesalahan saat mengekspor kumpulan halaman.")
 
 
 @app.get("/api/output/{filename}")
 async def download_output(filename: str):
-    file_path = (OUTPUT_DIR / filename).resolve()
-    if file_path.parent != OUTPUT_DIR.resolve() or not file_path.exists():
+    if not filename or "\x00" in filename:
+        raise HTTPException(404, "File tidak ditemukan.")
+    try:
+        file_path = (OUTPUT_DIR / filename).resolve()
+    except (ValueError, OSError):
+        raise HTTPException(404, "Nama file tidak valid.")
+    if file_path.parent != OUTPUT_DIR.resolve() or not file_path.is_file():
         raise HTTPException(404, f"File '{filename}' tidak ditemukan di output/.")
     ext = file_path.suffix.lower()
     if ext == ".png":

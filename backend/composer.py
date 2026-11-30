@@ -6,6 +6,8 @@ Overlay tulisan tangan ke atas gambar kertas asli.
 
 from __future__ import annotations
 import io
+import os
+import re
 import base64
 import uuid
 import datetime
@@ -16,6 +18,17 @@ from PIL import Image, ImageFilter
 
 OUTPUT_DIR = Path(__file__).parent.parent / "output"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _safe_output_stem(raw_name: Optional[str], prefix: str = "result") -> str:
+    """Pastikan stem nama file output aman (bebas path traversal) dan non-kosong."""
+    if raw_name:
+        cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(str(raw_name)).stem).strip("._-")[:80]
+        if cleaned:
+            return cleaned
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    uid = str(uuid.uuid4())[:6]
+    return f"{prefix}_{ts}_{uid}"
 
 
 def _cv2_to_pil(cv2_img) -> Image.Image:
@@ -84,10 +97,7 @@ def compose(
     """Composite dan simpan hasil HD ke folder output/ (JPG + PNG + PDF)."""
     result_rgb = _build_composited_image(paper_img, rendered_lines)
 
-    if output_filename is None:
-        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        uid = str(uuid.uuid4())[:6]
-        output_filename = f"result_{ts}_{uid}"
+    output_filename = _safe_output_stem(output_filename, prefix="result")
 
     out_path = OUTPUT_DIR / f"{output_filename}.jpg"
     result_rgb.save(str(out_path), "JPEG", quality=jpeg_quality, subsampling=0, optimize=True)
@@ -148,17 +158,15 @@ def compose_batch(
     if not valid:
         raise ValueError("Minimal pilih 1 format export (png, jpg, atau pdf).")
 
-    if output_stem is None:
-        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        uid = str(uuid.uuid4())[:6]
-        output_stem = f"handwriting_{ts}_{uid}"
+    output_stem = _safe_output_stem(output_stem, prefix="handwriting")
 
     bundle_files: List[Tuple[Path, str]] = []
     is_single_page = len(rgb_pages) == 1
 
     if "pdf" in valid:
         pdf_path = OUTPUT_DIR / f"{output_stem}.pdf"
-        rgb_list = [im.convert("RGB") for im in rgb_pages]
+        # Hindari duplikasi salinan gambar full-res bila sudah berformat RGB
+        rgb_list = [im if im.mode == "RGB" else im.convert("RGB") for im in rgb_pages]
         if len(rgb_list) == 1:
             rgb_list[0].save(str(pdf_path), "PDF", resolution=200.0, quality=jpeg_quality, subsampling=0)
         else:
@@ -177,7 +185,7 @@ def compose_batch(
         if img_fmt not in valid:
             continue
         for idx, page_im in enumerate(rgb_pages, start=1):
-            rgb = page_im.convert("RGB")
+            rgb = page_im if page_im.mode == "RGB" else page_im.convert("RGB")
             fname = f"{output_stem}.{img_fmt}" if is_single_page else f"{output_stem}_hal_{idx:02d}.{img_fmt}"
             fpath = OUTPUT_DIR / fname
             if img_fmt == "png":
@@ -204,6 +212,12 @@ def compose_batch(
         for fpath, arcname in bundle_files:
             if fpath.exists():
                 zf.write(fpath, arcname=arcname)
+    # Bersihkan file pecahan intermediate agar folder output/ tidak menumpuk sampah
+    for fpath, _ in bundle_files:
+        try:
+            fpath.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     return {
         "output_path": str(zip_path),

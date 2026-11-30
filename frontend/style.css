@@ -2188,8 +2188,13 @@ textarea {
   padding: 16px;
 }
 
-.more-add-card:hover,
-.more-add-card:focus-visible {
+.more-add-card:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.more-add-card:not(:disabled):hover,
+.more-add-card:not(:disabled):focus-visible {
   border-color: var(--border-strong);
   background: var(--bg);
   color: var(--text);
@@ -2209,8 +2214,8 @@ textarea {
   transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
-.more-add-card:hover .more-add-plus,
-.more-add-card:focus-visible .more-add-plus {
+.more-add-card:not(:disabled):hover .more-add-plus,
+.more-add-card:not(:disabled):focus-visible .more-add-plus {
   background: var(--border-strong);
   border-color: var(--border-strong);
   color: #ffffff;

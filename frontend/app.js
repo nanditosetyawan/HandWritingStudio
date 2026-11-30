@@ -1,3 +1,4 @@
+const MAX_PAGES = 25;
 let pageUidSeq = 0;
 
 function defaultFilterState() {
@@ -595,6 +596,13 @@ function selectPage(pageId) {
 }
 
 function addNewBlankPage() {
+  if (state.pages.length >= MAX_PAGES) {
+    showErrorModal(
+      "Batas Halaman Tercapai",
+      `Maksimal ${MAX_PAGES} lembar kertas per sesi agar proses ekspor tetap ringan dan stabil.`
+    );
+    return;
+  }
   const newPage = createBlankPage(
     state.defaultStyleName,
     state.applyFilterAll ? state.globalFilter : null
@@ -777,20 +785,26 @@ function renderMoreGrid() {
   });
 
   // Add (+) card in grid slot
+  const atLimit = state.pages.length >= MAX_PAGES;
   const addCard = document.createElement("button");
   addCard.type = "button";
   addCard.id = "btn-add-page";
   addCard.className = "more-add-card";
-  addCard.title = "Tambah lembar kertas baru yang independen";
+  addCard.disabled = atLimit;
+  addCard.title = atLimit
+    ? `Batas maksimal ${MAX_PAGES} kertas tercapai`
+    : "Tambah lembar kertas baru yang independen";
   addCard.innerHTML = `
     <span class="more-add-plus" aria-hidden="true">
       <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9">
         <path d="M8 3.2v9.6M3.2 8h9.6" stroke-linecap="round" />
       </svg>
     </span>
-    <span class="more-add-label">Tambah Kertas</span>
+    <span class="more-add-label">${atLimit ? `Maksimal ${MAX_PAGES} Kertas` : "Tambah Kertas"}</span>
   `;
-  addCard.addEventListener("click", addNewBlankPage);
+  if (!atLimit) {
+    addCard.addEventListener("click", addNewBlankPage);
+  }
   els.moreGrid.appendChild(addCard);
 }
 
@@ -1258,24 +1272,30 @@ async function downloadAsImage() {
 
     if (readyPages.length === 1) {
       const p = readyPages[0];
-      const fd = new FormData();
-      if (p.paperId) {
-        fd.append("paper_id", p.paperId);
-      } else if (p.file) {
-        fd.append("file", p.file);
-      }
-      fd.append("text", p.text);
-      fd.append("style_name", p.styleName);
-      fd.append("ink_color", p.inkColor);
-      fd.append("ink_weight", p.inkWeight);
-      fd.append("chaos", String(p.chaos));
-      appendFilterParamsFromObj(fd, p.filter);
-      fd.append("paper_mode", p.mode);
-      fd.append("start_line", String(clampStartLine(p.startLine, p)));
-      fd.append("formats", selected.join(","));
-      fd.append("seed", getEffectiveSeedForPage(p));
+      const buildSingleForm = (forceFile) => {
+        const fd = new FormData();
+        if (!forceFile && p.paperId) {
+          fd.append("paper_id", p.paperId);
+        } else if (p.file) {
+          fd.append("file", p.file);
+        }
+        fd.append("text", p.text);
+        fd.append("style_name", p.styleName);
+        fd.append("ink_color", p.inkColor);
+        fd.append("ink_weight", p.inkWeight);
+        fd.append("chaos", String(p.chaos));
+        appendFilterParamsFromObj(fd, p.filter);
+        fd.append("paper_mode", p.mode);
+        fd.append("start_line", String(clampStartLine(p.startLine, p)));
+        fd.append("formats", selected.join(","));
+        fd.append("seed", getEffectiveSeedForPage(p));
+        return fd;
+      };
 
-      const res = await fetch("/api/render", { method: "POST", body: fd });
+      let res = await fetch("/api/render", { method: "POST", body: buildSingleForm(false) });
+      if (res.status === 404 && p.paperId && p.file) {
+        res = await fetch("/api/render", { method: "POST", body: buildSingleForm(true) });
+      }
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Gagal export hasil");
 
@@ -1290,33 +1310,39 @@ async function downloadAsImage() {
               : data.download_jpg;
       downloadName = `handwriting.${ext}`;
     } else {
-      const fd = new FormData();
-      const pagesMeta = readyPages.map((p, idx) => {
-        if (p.file) {
-          fd.append(`file_${idx}`, p.file);
-        }
-        return {
-          paper_id: p.paperId || null,
-          text: p.text || "",
-          style_name: p.styleName,
-          ink_color: p.inkColor,
-          ink_weight: p.inkWeight,
-          chaos: p.chaos,
-          paper_mode: p.mode,
-          start_line: clampStartLine(p.startLine, p),
-          seed: getEffectiveSeedForPage(p),
-          paper_filter: p.filter.paperFilter,
-          filter_opacity: p.filter.opacity,
-          filter_contrast: p.filter.contrast,
-          filter_brightness: p.filter.brightness,
-          filter_shadows: p.filter.shadows,
-          filter_saturation: p.filter.saturation,
-        };
-      });
-      fd.append("pages_json", JSON.stringify(pagesMeta));
-      fd.append("formats", selected.join(","));
+      const buildBatchForm = (forceFiles) => {
+        const fd = new FormData();
+        const pagesMeta = readyPages.map((p, idx) => {
+          if ((forceFiles || !p.paperId) && p.file) {
+            fd.append(`file_${idx}`, p.file);
+          }
+          return {
+            paper_id: p.paperId || null,
+            text: p.text || "",
+            style_name: p.styleName,
+            ink_color: p.inkColor,
+            ink_weight: p.inkWeight,
+            chaos: p.chaos,
+            paper_mode: p.mode,
+            start_line: clampStartLine(p.startLine, p),
+            seed: getEffectiveSeedForPage(p),
+            paper_filter: p.filter.paperFilter,
+            filter_opacity: p.filter.opacity,
+            filter_contrast: p.filter.contrast,
+            filter_brightness: p.filter.brightness,
+            filter_shadows: p.filter.shadows,
+            filter_saturation: p.filter.saturation,
+          };
+        });
+        fd.append("pages_json", JSON.stringify(pagesMeta));
+        fd.append("formats", selected.join(","));
+        return fd;
+      };
 
-      const res = await fetch("/api/render-batch", { method: "POST", body: fd });
+      let res = await fetch("/api/render-batch", { method: "POST", body: buildBatchForm(false) });
+      if (res.status === 404 && readyPages.some((p) => p.file)) {
+        res = await fetch("/api/render-batch", { method: "POST", body: buildBatchForm(true) });
+      }
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Gagal export banyak halaman");
 
@@ -1386,12 +1412,20 @@ if (els.btnMoreReload) {
   els.btnMoreReload.addEventListener("click", async () => {
     els.btnMoreReload.classList.add("is-spinning");
     const minSpin = new Promise((resolve) => setTimeout(resolve, 600));
-    const tasks = state.pages.map((p) => {
-      if (p.paperId) return flushLiveRenderForPage(p.id);
-      if (p.file) return detectPaperForPage(p.id, false);
-      return Promise.resolve();
+    const queue = [...state.pages];
+    const workerCount = Math.min(3, Math.max(1, queue.length));
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (queue.length > 0) {
+        const p = queue.shift();
+        if (!p) break;
+        if (p.paperId) {
+          await flushLiveRenderForPage(p.id);
+        } else if (p.file) {
+          await detectPaperForPage(p.id, false);
+        }
+      }
     });
-    await Promise.all([minSpin, ...tasks]);
+    await Promise.all([minSpin, ...workers]);
     renderMoreGrid();
     els.btnMoreReload.classList.remove("is-spinning");
   });

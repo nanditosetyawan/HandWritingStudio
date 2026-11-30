@@ -388,7 +388,15 @@ def render_text_to_lines(
         if reg_idx >= len(writable_regions):
             break
 
-        words = para.split()
+        words = [
+            chunk
+            for raw in para.split()
+            for chunk in (
+                [raw[i:i + 120] for i in range(0, len(raw), 120)]
+                if len(raw) > 120
+                else [raw]
+            )
+        ]
         if not words:
             reg_idx += 1
             continue

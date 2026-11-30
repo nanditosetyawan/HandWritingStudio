@@ -14,14 +14,18 @@ Perbaikan utama v3:
 """
 
 from __future__ import annotations
+import io
 import cv2
 import numpy as np
 from dataclasses import dataclass
 from typing import Optional
 import base64
 import logging
+from PIL import Image as PILImage
 
 logger = logging.getLogger(__name__)
+
+MAX_IMAGE_PIXELS_GUARD = 45_000_000  # tolak image decompression bomb sebelum cv2.imdecode
 
 _UVDOC_MODEL = None
 _UVDOC_FAILED = False
@@ -278,8 +282,28 @@ def _validate_is_paper(warped_bgr: np.ndarray, method: str) -> None:
         )
 
 
+def _guard_image_header(image_bytes: bytes) -> None:
+    """Periksa dimensi header gambar via Pillow tanpa mendecode seluruh piksel ke RAM."""
+    prev_limit = PILImage.MAX_IMAGE_PIXELS
+    PILImage.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS_GUARD
+    try:
+        with PILImage.open(io.BytesIO(image_bytes)) as im:
+            w, h = im.size
+            if w <= 0 or h <= 0 or (w * h) > MAX_IMAGE_PIXELS_GUARD:
+                raise ValueError("Dimensi gambar melebihi batas aman (maks 45 megapiksel).")
+    except PILImage.DecompressionBombError as e:
+        raise ValueError("Resolusi gambar terlalu besar (berpotensi image bomb).") from e
+    except ValueError:
+        raise
+    except Exception as e:
+        raise ValueError("File gambar rusak atau format tidak dikenali.") from e
+    finally:
+        PILImage.MAX_IMAGE_PIXELS = prev_limit
+
+
 def detect_paper(image_bytes: bytes, use_uvdoc: bool = True) -> PaperDetectionResult:
     """Deteksi & luruskan kertas dari bytes gambar dengan menjaga ketajaman HD (hingga 2600px)."""
+    _guard_image_header(image_bytes)
     nparr = np.frombuffer(image_bytes, np.uint8)
     img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
     if img is None:

@@ -13,8 +13,11 @@ Setiap style JSON harus punya:
 
 import json
 import os
+import re
 from typing import Dict, List, Optional
 from pathlib import Path
+
+_SAFE_STYLE_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 # Lokasi folder styles relatif dari file ini
 STYLES_DIR = Path(__file__).parent / "styles"
@@ -61,10 +64,12 @@ def _merge_defaults(style: dict) -> dict:
 def load_style(name: str) -> dict:
     """
     Load style dari JSON file.
-    Raise FileNotFoundError kalau style tidak ada.
+    Raise FileNotFoundError kalau style tidak ada atau nama tidak valid.
     """
-    path = STYLES_DIR / f"{name}.json"
-    if not path.exists():
+    if not name or not _SAFE_STYLE_RE.fullmatch(name):
+        raise FileNotFoundError(f"Nama style '{name}' tidak valid.")
+    path = (STYLES_DIR / f"{name}.json").resolve()
+    if path.parent != STYLES_DIR.resolve() or not path.exists():
         raise FileNotFoundError(
             f"Style '{name}' tidak ditemukan di {STYLES_DIR}. "
             f"Style tersedia: {list_style_names()}"
