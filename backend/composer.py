@@ -19,6 +19,20 @@ from PIL import Image, ImageFilter
 from watermark import apply_watermark
 
 
+class ExportCancelledError(Exception):
+    """Dilemparkan saat proses ekspor/unduhan dibatalkan oleh pengguna."""
+
+
+def _cleanup_partial_paths(paths: Sequence[Optional[Path]]) -> None:
+    for p in paths:
+        if not p:
+            continue
+        try:
+            Path(p).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _emit_progress(
     cb: Optional[Callable[[dict], None]],
     percent: float,
@@ -41,6 +55,8 @@ def _emit_progress(
         if total_pages is not None:
             payload["total_pages"] = int(total_pages)
         cb(payload)
+    except ExportCancelledError:
+        raise
     except Exception:
         pass
 
@@ -127,18 +143,25 @@ def compose(
         result_rgb = apply_watermark(result_rgb)
 
     output_filename = _safe_output_stem(output_filename, prefix="result")
-
-    _emit_progress(progress_cb, 80, "encode", "Menyimpan gambar JPG HD...")
     out_path = OUTPUT_DIR / f"{output_filename}.jpg"
-    result_rgb.save(str(out_path), "JPEG", quality=jpeg_quality, subsampling=0, optimize=True)
-
-    _emit_progress(progress_cb, 86, "encode", "Menyimpan gambar PNG lossless...")
     png_path = OUTPUT_DIR / f"{output_filename}.png"
-    result_rgb.save(str(png_path), "PNG", compress_level=6)
-
-    _emit_progress(progress_cb, 92, "encode", "Menyusun dokumen PDF...")
     pdf_path = OUTPUT_DIR / f"{output_filename}.pdf"
-    result_rgb.save(str(pdf_path), "PDF", resolution=200.0, quality=jpeg_quality, subsampling=0)
+    created: List[Path] = []
+    try:
+        _emit_progress(progress_cb, 80, "encode", "Menyimpan gambar JPG HD...")
+        created.append(out_path)
+        result_rgb.save(str(out_path), "JPEG", quality=jpeg_quality, subsampling=0, optimize=True)
+
+        _emit_progress(progress_cb, 86, "encode", "Menyimpan gambar PNG lossless...")
+        created.append(png_path)
+        result_rgb.save(str(png_path), "PNG", compress_level=6)
+
+        _emit_progress(progress_cb, 92, "encode", "Menyusun dokumen PDF...")
+        created.append(pdf_path)
+        result_rgb.save(str(pdf_path), "PDF", resolution=200.0, quality=jpeg_quality, subsampling=0)
+    except ExportCancelledError:
+        _cleanup_partial_paths(created)
+        raise
 
     return out_path
 
@@ -223,124 +246,121 @@ def compose_batch(
 
     top_items: List[Tuple[Path, str]] = []
     temp_files: List[Path] = []
+    zip_path: Optional[Path] = None
 
-    if "pdf" in valid:
-        _emit_progress(
-            progress_cb,
-            80,
-            "encode",
-            f"Menyusun dokumen PDF ({n_pages} halaman)..." if n_pages > 1 else "Menyusun dokumen PDF...",
-        )
-        pdf_path = OUTPUT_DIR / f"{output_stem}.pdf"
-        # Hindari duplikasi salinan gambar full-res bila sudah berformat RGB
-        rgb_list = [im if im.mode == "RGB" else im.convert("RGB") for im in export_pages]
-        if n_pages == 1:
-            rgb_list[0].save(str(pdf_path), "PDF", resolution=200.0, quality=jpeg_quality, subsampling=0)
-        else:
-            rgb_list[0].save(
-                str(pdf_path),
-                "PDF",
-                save_all=True,
-                append_images=rgb_list[1:],
-                resolution=200.0,
-                quality=jpeg_quality,
-                subsampling=0,
-            )
-        pdf_arc = f"{output_stem}.pdf" if is_single_page else "handwriting.pdf"
-        top_items.append((pdf_path, pdf_arc))
-        temp_files.append(pdf_path)
-
-    img_fmts = [f for f in ("png", "jpg") if f in valid]
-    for fmt_pos, img_fmt in enumerate(img_fmts):
-        fmt_upper = img_fmt.upper()
-        if is_single_page:
-            _emit_progress(progress_cb, 86 + fmt_pos * 4, "encode", f"Menyimpan gambar {fmt_upper}...")
-            rgb = export_pages[0] if export_pages[0].mode == "RGB" else export_pages[0].convert("RGB")
-            fname = f"{output_stem}.{img_fmt}"
-            fpath = OUTPUT_DIR / fname
-            if img_fmt == "png":
-                rgb.save(str(fpath), "PNG", compress_level=6)
-            else:
-                rgb.save(str(fpath), "JPEG", quality=jpeg_quality, subsampling=0, optimize=True)
-            top_items.append((fpath, fname))
-            temp_files.append(fpath)
-            continue
-
-        fmt_disk_files: List[Tuple[Path, str]] = []
-        base_pct = 82 if "pdf" in valid else 76
-        fmt_span = (92 - base_pct) / max(len(img_fmts), 1)
-        fmt_start = base_pct + fmt_pos * fmt_span
-        for idx, page_im in enumerate(export_pages, start=1):
+    try:
+        if "pdf" in valid:
             _emit_progress(
                 progress_cb,
-                fmt_start + (idx / max(n_pages, 1)) * fmt_span,
+                80,
                 "encode",
-                f"Mengekspor {fmt_upper} halaman {idx}/{n_pages}...",
-                current_page=idx,
-                total_pages=n_pages,
+                f"Menyusun dokumen PDF ({n_pages} halaman)..." if n_pages > 1 else "Menyusun dokumen PDF...",
             )
-            rgb = page_im if page_im.mode == "RGB" else page_im.convert("RGB")
-            seq_name = f"{idx:0{idx_pad}d}.{img_fmt}"
-            disk_path = OUTPUT_DIR / f"{output_stem}_{seq_name}"
-            if img_fmt == "png":
-                rgb.save(str(disk_path), "PNG", compress_level=6)
+            pdf_path = OUTPUT_DIR / f"{output_stem}.pdf"
+            temp_files.append(pdf_path)
+            # Hindari duplikasi salinan gambar full-res bila sudah berformat RGB
+            rgb_list = [im if im.mode == "RGB" else im.convert("RGB") for im in export_pages]
+            if n_pages == 1:
+                rgb_list[0].save(str(pdf_path), "PDF", resolution=200.0, quality=jpeg_quality, subsampling=0)
             else:
-                rgb.save(str(disk_path), "JPEG", quality=jpeg_quality, subsampling=0, optimize=True)
-            fmt_disk_files.append((disk_path, seq_name))
-            temp_files.append(disk_path)
+                rgb_list[0].save(
+                    str(pdf_path),
+                    "PDF",
+                    save_all=True,
+                    append_images=rgb_list[1:],
+                    resolution=200.0,
+                    quality=jpeg_quality,
+                    subsampling=0,
+                )
+            pdf_arc = f"{output_stem}.pdf" if is_single_page else "handwriting.pdf"
+            top_items.append((pdf_path, pdf_arc))
 
-        if multi_formats:
-            _emit_progress(progress_cb, 93, "zip", f"Mengemas arsip {img_fmt}.zip...")
-            # Lebih dari 1 format -> zip dulu semua gambar format ini menjadi png.zip / jpg.zip
-            fmt_zip_path = OUTPUT_DIR / f"{output_stem}_{img_fmt}.zip"
-            with zipfile.ZipFile(fmt_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as inner_zf:
-                for fpath, seq_name in fmt_disk_files:
-                    inner_zf.write(fpath, arcname=seq_name)
-            for fpath, _ in fmt_disk_files:
-                try:
-                    fpath.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            top_items.append((fmt_zip_path, f"{img_fmt}.zip"))
-            temp_files.append(fmt_zip_path)
-        else:
-            # Hanya 1 format gambar (banyak halaman) -> masukkan 01.ext, 02.ext langsung ke ZIP akhir
-            top_items.extend(fmt_disk_files)
+        img_fmts = [f for f in ("png", "jpg") if f in valid]
+        for fmt_pos, img_fmt in enumerate(img_fmts):
+            fmt_upper = img_fmt.upper()
+            if is_single_page:
+                _emit_progress(progress_cb, 86 + fmt_pos * 4, "encode", f"Menyimpan gambar {fmt_upper}...")
+                rgb = export_pages[0] if export_pages[0].mode == "RGB" else export_pages[0].convert("RGB")
+                fname = f"{output_stem}.{img_fmt}"
+                fpath = OUTPUT_DIR / fname
+                temp_files.append(fpath)
+                if img_fmt == "png":
+                    rgb.save(str(fpath), "PNG", compress_level=6)
+                else:
+                    rgb.save(str(fpath), "JPEG", quality=jpeg_quality, subsampling=0, optimize=True)
+                top_items.append((fpath, fname))
+                continue
 
-    needs_zip = multi_formats or (not is_single_page and any(f in ("png", "jpg") for f in valid))
-    if not needs_zip:
-        target_path, _ = top_items[0]
+            fmt_disk_files: List[Tuple[Path, str]] = []
+            base_pct = 82 if "pdf" in valid else 76
+            fmt_span = (92 - base_pct) / max(len(img_fmts), 1)
+            fmt_start = base_pct + fmt_pos * fmt_span
+            for idx, page_im in enumerate(export_pages, start=1):
+                _emit_progress(
+                    progress_cb,
+                    fmt_start + (idx / max(n_pages, 1)) * fmt_span,
+                    "encode",
+                    f"Mengekspor {fmt_upper} halaman {idx}/{n_pages}...",
+                    current_page=idx,
+                    total_pages=n_pages,
+                )
+                rgb = page_im if page_im.mode == "RGB" else page_im.convert("RGB")
+                seq_name = f"{idx:0{idx_pad}d}.{img_fmt}"
+                disk_path = OUTPUT_DIR / f"{output_stem}_{seq_name}"
+                temp_files.append(disk_path)
+                if img_fmt == "png":
+                    rgb.save(str(disk_path), "PNG", compress_level=6)
+                else:
+                    rgb.save(str(disk_path), "JPEG", quality=jpeg_quality, subsampling=0, optimize=True)
+                fmt_disk_files.append((disk_path, seq_name))
+
+            if multi_formats:
+                _emit_progress(progress_cb, 93, "zip", f"Mengemas arsip {img_fmt}.zip...")
+                # Lebih dari 1 format -> zip dulu semua gambar format ini menjadi png.zip / jpg.zip
+                fmt_zip_path = OUTPUT_DIR / f"{output_stem}_{img_fmt}.zip"
+                temp_files.append(fmt_zip_path)
+                with zipfile.ZipFile(fmt_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as inner_zf:
+                    for fpath, seq_name in fmt_disk_files:
+                        inner_zf.write(fpath, arcname=seq_name)
+                _cleanup_partial_paths([fpath for fpath, _ in fmt_disk_files])
+                top_items.append((fmt_zip_path, f"{img_fmt}.zip"))
+            else:
+                # Hanya 1 format gambar (banyak halaman) -> masukkan 01.ext, 02.ext langsung ke ZIP akhir
+                top_items.extend(fmt_disk_files)
+
+        needs_zip = multi_formats or (not is_single_page and any(f in ("png", "jpg") for f in valid))
+        if not needs_zip:
+            target_path, _ = top_items[0]
+            return {
+                "output_path": str(target_path),
+                "filename": target_path.name,
+                "is_zip": False,
+                "ext": valid[0],
+                "total_pages": n_pages,
+                "formats": valid,
+            }
+
+        _emit_progress(progress_cb, 95, "zip", "Mengemas arsip ZIP akhir...")
+        zip_path = OUTPUT_DIR / f"{output_stem}.zip"
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for fpath, arcname in top_items:
+                if fpath.exists():
+                    ctype = zipfile.ZIP_STORED if arcname.endswith(".zip") else zipfile.ZIP_DEFLATED
+                    zf.write(fpath, arcname=arcname, compress_type=ctype)
+        # Bersihkan file intermediate agar folder output/ hanya menyimpan arsip final
+        _cleanup_partial_paths(temp_files)
+
         return {
-            "output_path": str(target_path),
-            "filename": target_path.name,
-            "is_zip": False,
-            "ext": valid[0],
+            "output_path": str(zip_path),
+            "filename": zip_path.name,
+            "is_zip": True,
+            "ext": "zip",
             "total_pages": n_pages,
             "formats": valid,
         }
-
-    _emit_progress(progress_cb, 95, "zip", "Mengemas arsip ZIP akhir...")
-    zip_path = OUTPUT_DIR / f"{output_stem}.zip"
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for fpath, arcname in top_items:
-            if fpath.exists():
-                ctype = zipfile.ZIP_STORED if arcname.endswith(".zip") else zipfile.ZIP_DEFLATED
-                zf.write(fpath, arcname=arcname, compress_type=ctype)
-    # Bersihkan file intermediate agar folder output/ hanya menyimpan arsip final
-    for fpath in temp_files:
-        try:
-            fpath.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-    return {
-        "output_path": str(zip_path),
-        "filename": zip_path.name,
-        "is_zip": True,
-        "ext": "zip",
-        "total_pages": n_pages,
-        "formats": valid,
-    }
+    except ExportCancelledError:
+        _cleanup_partial_paths([*temp_files, zip_path])
+        raise
 
 
 def compose_preview(

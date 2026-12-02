@@ -360,6 +360,7 @@ def render_table_block(
     table_border: str,
     load_font_fn,
     measure_word_fn,
+    split_meta: Optional[dict] = None,
 ) -> Tuple[List[Tuple[object, Image.Image, int]], int]:
     """
     Render satu `TableBlock` mulai dari `writable_regions[reg_idx]`.
@@ -367,6 +368,9 @@ def render_table_block(
     """
     n_cols = table.num_cols
     all_rows = table.all_rows()
+    if split_meta is not None:
+        split_meta["fitted_rows_count"] = 0
+        split_meta["total_rows_count"] = len(all_rows)
     if n_cols == 0 or not all_rows or reg_idx >= len(writable_regions):
         return [], reg_idx
 
@@ -433,8 +437,10 @@ def render_table_block(
 
         # Jangan memotong satu baris tabel di tengah-tengah jika baris tersisa tidak cukup
         if cur_reg + max_lines_in_row > avail_total:
-            # Kecuali ini adalah baris pertama yang sama sekali belum merender apa pun (render sebisa mungkin)
             if fitted_rows:
+                break
+            # Bila masih ada konten sebelum tabel dan hanya muat <=1 baris header kosong, geser seluruh tabel
+            if is_header and cur_reg > 0 and len(all_rows) >= 2 and cur_reg + max_lines_in_row >= avail_total:
                 break
             max_lines_in_row = max(1, avail_total - cur_reg)
             wrapped_cols = [cl[:max_lines_in_row] for cl in wrapped_cols]
@@ -446,6 +452,9 @@ def render_table_block(
             "cols": wrapped_cols,
         })
         cur_reg += max_lines_in_row
+
+    if split_meta is not None:
+        split_meta["fitted_rows_count"] = len(fitted_rows)
 
     if not fitted_rows:
         return [], reg_idx

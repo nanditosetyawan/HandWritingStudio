@@ -209,22 +209,30 @@ def _try_consume_tsv_table(lines: List[str], start: int) -> Optional[Tuple[Table
     return _normalize_table(collected, has_sep_after_first=False), idx
 
 
-def parse_document_blocks(text: str) -> List[DocBlock]:
+def _parse_blocks_with_line_ranges(text: str) -> Tuple[List[str], List[Tuple[int, int]], List[Tuple[DocBlock, int, int]]]:
     """
-    Ubah teks input mentah menjadi urutan `TextBlock` dan `TableBlock`.
-    Jika tidak ada tabel, mengembalikan satu `TextBlock` berisi seluruh baris asli.
+    Parser internal yang mengembalikan `(raw_lines, line_char_spans, [(block, start_li, end_li), ...])`
+    agar caller dapat mengetahui offset karakter eksak setiap paragraf dan tabel.
     """
     if not text:
-        return []
+        return [], [], []
 
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    blocks: List[DocBlock] = []
+    norm_text = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = norm_text.split("\n")
+    line_spans: List[Tuple[int, int]] = []
+    pos = 0
+    for ln in lines:
+        line_spans.append((pos, pos + len(ln)))
+        pos += len(ln) + 1
+
+    blocks: List[Tuple[DocBlock, int, int]] = []
     text_buf: List[str] = []
+    text_start_li = 0
 
-    def _flush_text() -> None:
+    def _flush_text(end_li: int) -> None:
         nonlocal text_buf
         if text_buf:
-            blocks.append(TextBlock(lines=text_buf))
+            blocks.append((TextBlock(lines=text_buf), text_start_li, end_li))
             text_buf = []
 
     i = 0
@@ -236,16 +244,57 @@ def parse_document_blocks(text: str) -> List[DocBlock]:
 
         if res is not None:
             tbl, next_i = res
-            _flush_text()
-            blocks.append(tbl)
+            _flush_text(i)
+            blocks.append((tbl, i, next_i))
+            text_start_li = next_i
             i = next_i
             continue
 
+        if not text_buf:
+            text_start_li = i
         text_buf.append(lines[i])
         i += 1
 
-    _flush_text()
-    return blocks
+    _flush_text(n)
+    return lines, line_spans, blocks
+
+
+def parse_document_blocks(text: str) -> List[DocBlock]:
+    """
+    Ubah teks input mentah menjadi urutan `TextBlock` dan `TableBlock`.
+    Jika tidak ada tabel, mengembalikan satu `TextBlock` berisi seluruh baris asli.
+    """
+    _, _, items = _parse_blocks_with_line_ranges(text)
+    return [blk for blk, _, _ in items]
+
+
+def parse_document_blocks_with_spans(text: str) -> Tuple[str, List[Tuple[int, int]], List[Tuple[DocBlock, int, int]]]:
+    """Kembalikan `(normalized_text, line_char_spans, [(block, start_li, end_li)])`."""
+    if not text:
+        return "", [], []
+    norm_text = text.replace("\r\n", "\n").replace("\r", "\n")
+    _, line_spans, items = _parse_blocks_with_line_ranges(norm_text)
+    return norm_text, line_spans, items
+
+
+def format_table_to_markdown(headers: List[str], rows: List[List[str]], has_header: bool = True) -> str:
+    """Format ulang baris/kolom tabel menjadi Markdown pipe table valid."""
+    def _esc(val: str) -> str:
+        return str(val or "").replace("\n", " ").replace("|", "\\|").strip()
+
+    all_r: List[List[str]] = []
+    if has_header and headers:
+        n_c = len(headers)
+        all_r.append([_esc(c) for c in headers])
+        all_r.append(["---"] * n_c)
+    else:
+        n_c = max((len(r) for r in rows), default=0)
+
+    for r in rows:
+        padded = list(r) + [""] * max(0, n_c - len(r))
+        all_r.append([_esc(c) for c in padded[:n_c]])
+
+    return "\n".join("| " + " | ".join(r) + " |" for r in all_r if r)
 
 
 def has_table_blocks(text: str) -> bool:

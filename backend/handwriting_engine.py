@@ -12,8 +12,9 @@ Perbaikan v6:
 """
 
 from __future__ import annotations
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import lru_cache
+import re
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -21,7 +22,7 @@ from typing import List, Tuple, Optional
 
 from variation_injector import VariationInjector, WordPose, apply_variation_to_image, CharVariation
 from style_manager import resolve_font_path
-from table_parser import TableBlock, TextBlock, parse_document_blocks
+from table_parser import TableBlock, TextBlock, format_table_to_markdown, parse_document_blocks_with_spans
 from table_renderer import render_table_block
 
 
@@ -356,7 +357,30 @@ def render_line(
     return _compose_line_from_words(placed_words, line_region, font_size, ink_color)
 
 
-def render_text_to_lines(
+@dataclass
+class TextRenderSplit:
+    rendered_lines: List[Tuple[object, Image.Image, int]]
+    fitted_text: str
+    overflow_text: str
+    overflow_joiner: str
+    lines_available: int
+
+
+def _extract_word_tokens(para: str, para_start: int) -> List[Tuple[str, int, int]]:
+    tokens: List[Tuple[str, int, int]] = []
+    for match in re.finditer(r"\S+", para):
+        raw = match.group(0)
+        w_base = para_start + match.start()
+        if len(raw) <= 120:
+            tokens.append((raw, w_base, w_base + len(raw)))
+        else:
+            for offset in range(0, len(raw), 120):
+                chunk = raw[offset : offset + 120]
+                tokens.append((chunk, w_base + offset, w_base + offset + len(chunk)))
+    return tokens
+
+
+def render_text_with_overflow(
     text: str,
     line_regions: list,
     style: dict,
@@ -367,18 +391,23 @@ def render_text_to_lines(
     supersample: int = 4,
     chaos: float = 1.0,
     table_border: str = "grid",
-) -> List[Tuple[object, Image.Image, int]]:
+) -> TextRenderSplit:
     """
-    Render teks (termasuk blok tabel Markdown/TSV jika ada) mulai dari baris ke-`start_line`
-    (1-based) dengan wrapping presisi berdasarkan lebar kata ter-render aktual hingga tepi kanan kertas.
+    Render teks & tabel mulai dari `start_line` (1-based) sekaligus menentukan titik
+    potong eksak kata/baris berikutnya bila melebihi kapasitas garis kertas.
     """
+    norm_text, line_spans, block_entries = parse_document_blocks_with_spans(text)
     if not line_regions:
-        return []
+        return TextRenderSplit([], "", norm_text.lstrip() if norm_text.strip() else "", "\n", 0)
 
     start_idx = max(0, min(start_line - 1, len(line_regions) - 1))
     writable_regions = line_regions[start_idx:]
+    avail_total = len(writable_regions)
     if not writable_regions:
-        return []
+        return TextRenderSplit([], "", norm_text.lstrip() if norm_text.strip() else "", "\n", 0)
+
+    if not norm_text.strip():
+        return TextRenderSplit([], norm_text, "", " ", avail_total)
 
     injector = VariationInjector(style, seed=seed, ink_weight=ink_weight, chaos=chaos)
     layout = style["layout"]
@@ -392,15 +421,23 @@ def render_text_to_lines(
     word_extra = layout.get("word_spacing_extra", 4)
     w_var = float(var_params.get("word_spacing_variation", 0.10))
 
-    blocks = parse_document_blocks(text)
     results: List[Tuple[object, Image.Image, int]] = []
     reg_idx = 0
+    split_idx: Optional[int] = None
+    overflow_joiner = " "
+    fitted_override: Optional[str] = None
+    overflow_override: Optional[str] = None
 
-    for block in blocks:
-        if reg_idx >= len(writable_regions):
+    for block, s_li, e_li in block_entries:
+        block_start_char = line_spans[s_li][0] if s_li < len(line_spans) else len(norm_text)
+        if reg_idx >= avail_total:
+            if norm_text[block_start_char:].strip():
+                split_idx = block_start_char
+                overflow_joiner = "\n"
             break
 
         if isinstance(block, TableBlock):
+            t_meta: dict = {}
             table_items, reg_idx = render_table_block(
                 table=block,
                 all_line_regions=line_regions,
@@ -414,26 +451,44 @@ def render_text_to_lines(
                 table_border=table_border,
                 load_font_fn=_load_font_cached,
                 measure_word_fn=_measure_word_glyphs,
+                split_meta=t_meta,
             )
             results.extend(table_items)
+            all_r = block.all_rows()
+            fitted_r = int(t_meta.get("fitted_rows_count", len(all_r)))
+            total_r = int(t_meta.get("total_rows_count", len(all_r)))
+            if fitted_r < total_r:
+                if fitted_r == 0:
+                    split_idx = block_start_char
+                    overflow_joiner = "\n"
+                else:
+                    after_char = line_spans[e_li][0] if e_li < len(line_spans) else len(norm_text)
+                    prefix_raw = norm_text[:block_start_char].rstrip("\n")
+                    has_hdr = bool(block.has_header and block.headers)
+                    fitted_data = [r for r, _ in all_r[:fitted_r]][1:] if has_hdr else [r for r, _ in all_r[:fitted_r]]
+                    rem_data = [r for r, _ in all_r[fitted_r:]]
+                    fitted_tbl_md = format_table_to_markdown(block.headers, fitted_data, has_header=has_hdr)
+                    rem_tbl_md = format_table_to_markdown(block.headers, rem_data, has_header=has_hdr)
+                    fitted_override = f"{prefix_raw}\n{fitted_tbl_md}" if prefix_raw else fitted_tbl_md
+                    after_tail = norm_text[after_char:].lstrip() if norm_text[after_char:].strip() else ""
+                    overflow_override = f"{rem_tbl_md}\n\n{after_tail}" if after_tail else rem_tbl_md
+                    overflow_joiner = "\n"
+                break
             continue
 
         if not isinstance(block, TextBlock):
             continue
 
-        for para in block.lines:
-            if reg_idx >= len(writable_regions):
+        for p_offset, para in enumerate(block.lines):
+            li = s_li + p_offset
+            p_start = line_spans[li][0] if li < len(line_spans) else len(norm_text)
+            if reg_idx >= avail_total:
+                if norm_text[p_start:].strip():
+                    split_idx = p_start
+                    overflow_joiner = "\n"
                 break
 
-            words = [
-                chunk
-                for raw in para.split()
-                for chunk in (
-                    [raw[i:i + 120] for i in range(0, len(raw), 120)]
-                    if len(raw) > 120
-                    else [raw]
-                )
-            ]
+            words = _extract_word_tokens(para, p_start)
             if not words:
                 reg_idx += 1
                 continue
@@ -442,8 +497,11 @@ def render_text_to_lines(
             x_cursor = injector.line_start_offset() if hasattr(injector, "line_start_offset") else 6.0
             word_bias = injector.session.word_space_bias if hasattr(injector, "session") else 1.0
 
-            for word in words:
-                if reg_idx >= len(writable_regions):
+            for word, w_start, _w_end in words:
+                if reg_idx >= avail_total:
+                    if norm_text[w_start:].strip():
+                        split_idx = w_start
+                        overflow_joiner = " "
                     break
 
                 region = writable_regions[reg_idx]
@@ -472,7 +530,10 @@ def render_text_to_lines(
                         results.append((region, rendered, y_top))
                         reg_idx += 1
 
-                        if reg_idx >= len(writable_regions):
+                        if reg_idx >= avail_total:
+                            if norm_text[w_start:].strip():
+                                split_idx = w_start
+                                overflow_joiner = " "
                             placed_words = []
                             break
 
@@ -480,7 +541,10 @@ def render_text_to_lines(
                         placed_words = [(x_cursor, items)]
                         x_cursor += word_w
 
-            if placed_words and reg_idx < len(writable_regions):
+            if split_idx is not None:
+                break
+
+            if placed_words and reg_idx < avail_total:
                 region = writable_regions[reg_idx]
                 rendered, y_top = _compose_line_from_words(
                     placed_words, region, font_size, ink_color, injector
@@ -488,4 +552,64 @@ def render_text_to_lines(
                 results.append((region, rendered, y_top))
                 reg_idx += 1
 
-    return results
+        if split_idx is not None or overflow_override is not None:
+            break
+
+    if overflow_override is not None and fitted_override is not None:
+        return TextRenderSplit(
+            rendered_lines=results,
+            fitted_text=fitted_override,
+            overflow_text=overflow_override,
+            overflow_joiner=overflow_joiner,
+            lines_available=avail_total,
+        )
+
+    if split_idx is not None and norm_text[split_idx:].strip():
+        fitted_raw = norm_text[:split_idx]
+        fitted_txt = fitted_raw.rstrip(" \t") if overflow_joiner == " " else fitted_raw.rstrip("\n")
+        overflow_txt = norm_text[split_idx:].lstrip()
+        return TextRenderSplit(
+            rendered_lines=results,
+            fitted_text=fitted_txt,
+            overflow_text=overflow_txt,
+            overflow_joiner=overflow_joiner,
+            lines_available=avail_total,
+        )
+
+    return TextRenderSplit(
+        rendered_lines=results,
+        fitted_text=norm_text,
+        overflow_text="",
+        overflow_joiner=" ",
+        lines_available=avail_total,
+    )
+
+
+def render_text_to_lines(
+    text: str,
+    line_regions: list,
+    style: dict,
+    ink_color: Tuple[int, int, int] = (20, 20, 80),
+    seed: Optional[int] = None,
+    start_line: int = 2,
+    ink_weight: str = "normal",
+    supersample: int = 4,
+    chaos: float = 1.0,
+    table_border: str = "grid",
+) -> List[Tuple[object, Image.Image, int]]:
+    """
+    Render teks (termasuk blok tabel Markdown/TSV jika ada) mulai dari baris ke-`start_line`
+    (1-based) dengan wrapping presisi berdasarkan lebar kata ter-render aktual hingga tepi kanan kertas.
+    """
+    return render_text_with_overflow(
+        text=text,
+        line_regions=line_regions,
+        style=style,
+        ink_color=ink_color,
+        seed=seed,
+        start_line=start_line,
+        ink_weight=ink_weight,
+        supersample=supersample,
+        chaos=chaos,
+        table_border=table_border,
+    ).rendered_lines

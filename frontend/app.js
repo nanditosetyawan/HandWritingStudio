@@ -36,6 +36,17 @@ function createBlankPage(defaultStyleName = "casual", sharedFilter = null) {
     cropMode: "auto",
     startLine: 2,
     text: "",
+    queuedOverflowText: "",
+    flowFromPrev: false,
+    flowJoiner: " ",
+    autoOverflow: false,
+    paperSync: "unchecked",
+    styleSync: "unchecked",
+    _paperFromSync: false,
+    _styleFromSync: false,
+    _pendingFittedText: null,
+    _pendingOverflowTail: "",
+    _pendingOverflowJoiner: " ",
     styleName: defaultStyleName,
     inkWeight: "normal",
     inkColor: "#141450",
@@ -53,6 +64,7 @@ function createBlankPage(defaultStyleName = "casual", sharedFilter = null) {
       paper: null,
     },
     stats: null,
+    _renderGen: 0,
     _detectInFlight: false,
     _liveInFlight: false,
     _livePending: false,
@@ -72,6 +84,10 @@ const state = {
   leftTab: "controls",
   applyFilterAll: false,
   globalFilter: defaultFilterState(),
+  paperSyncMode: "unchecked",
+  paperJustDiverged: false,
+  styleSyncMode: "unchecked",
+  styleJustDiverged: false,
   watermarkEnabled: true,
   downloadFormats: new Set(),
   downloadInFlight: false,
@@ -145,6 +161,14 @@ const els = {
   dropzone: document.getElementById("dropzone"),
   fileInput: document.getElementById("file-input"),
   fileName: document.getElementById("file-name"),
+  paperSettingsRows: document.getElementById("paper-settings-rows"),
+  paperSyncControl: document.getElementById("paper-sync-control"),
+  btnSyncPaper: document.getElementById("btn-sync-paper"),
+  paperSyncTooltip: document.getElementById("paper-sync-tooltip"),
+  styleSyncControl: document.getElementById("style-sync-control"),
+  btnSyncStyle: document.getElementById("btn-sync-style"),
+  styleSyncTooltip: document.getElementById("style-sync-tooltip"),
+  styleLockZone: document.getElementById("style-lock-zone"),
   modeGroup: document.getElementById("mode-group"),
   cropGroup: document.getElementById("crop-group"),
   startLineStepper: document.getElementById("start-line-stepper"),
@@ -213,14 +237,18 @@ const els = {
   dlProgFill: document.getElementById("dl-prog-fill"),
   dlProgMeta: document.getElementById("dl-prog-meta"),
   dlProgStage: document.getElementById("dl-prog-stage"),
+  btnCancelDlProgress: document.getElementById("btn-cancel-dl-progress"),
   notPaperModal: document.getElementById("not-paper-modal"),
   notPaperReason: document.getElementById("not-paper-reason"),
   btnCloseNotPaper: document.getElementById("btn-close-not-paper"),
   btnOkNotPaper: document.getElementById("btn-ok-not-paper"),
   errorBox: document.getElementById("error-box"),
   alertModal: document.getElementById("alert-modal"),
+  alertModalCard: document.getElementById("alert-modal-card"),
+  alertModalKicker: document.getElementById("alert-modal-kicker"),
   alertModalTitle: document.getElementById("alert-modal-title"),
   alertModalDesc: document.getElementById("alert-modal-desc"),
+  alertModalBusyList: document.getElementById("alert-modal-busy-list"),
   btnCloseAlert: document.getElementById("btn-close-alert"),
   btnOkAlert: document.getElementById("btn-ok-alert"),
   sectionText: document.getElementById("section-text"),
@@ -242,6 +270,7 @@ const els = {
   previewProgress: document.getElementById("preview-progress"),
   btnReloadPreview: document.getElementById("btn-reload-preview"),
   previewImg: document.getElementById("preview-img"),
+  previewStack: document.getElementById("preview-stack"),
   emptyState: document.getElementById("empty-state"),
   loadingOverlay: document.getElementById("loading-overlay"),
   loadingOverlayText: document.getElementById("loading-overlay-text"),
@@ -319,9 +348,10 @@ function createStyleCardEl(styleMeta, onPick) {
 
 function selectStyleForActivePage(styleId) {
   const page = getActivePage();
+  if (isStyleLockedForPage(page)) return;
   page.styleName = styleId;
   syncStyleSelectionUI(page);
-  triggerLiveRenderForPage(page.id, 0);
+  onPagePropertyEdited("style", page, 0);
 }
 
 function syncStyleSelectionUI(page = getActivePage()) {
@@ -423,6 +453,7 @@ async function loadStyles() {
     }
 
     syncStyleSelectionUI(getActivePage());
+    updateSyncLockUI(getActivePage());
   } catch {
     showError("Gagal memuat daftar style dari server.");
   }
@@ -436,13 +467,59 @@ function showError(msg) {
 }
 
 function showErrorModal(title, desc) {
+  if (els.alertModalCard) els.alertModalCard.classList.remove("is-sync-blocked");
+  if (els.alertModalKicker) els.alertModalKicker.textContent = "PERINGATAN";
+  if (els.alertModalBusyList) {
+    els.alertModalBusyList.innerHTML = "";
+    els.alertModalBusyList.classList.add("hidden");
+  }
+  if (els.btnOkAlert) els.btnOkAlert.textContent = "Oke, Mengerti";
   if (els.alertModalTitle) els.alertModalTitle.textContent = title || "Terjadi Kesalahan";
   if (els.alertModalDesc) els.alertModalDesc.textContent = desc || "";
   if (els.alertModal) els.alertModal.classList.remove("hidden");
 }
 
+function showSyncBlockedModal(busyPages = []) {
+  if (els.alertModalCard) els.alertModalCard.classList.add("is-sync-blocked");
+  if (els.alertModalKicker) els.alertModalKicker.textContent = "PROSES BELUM SELESAI";
+  if (els.alertModalTitle) els.alertModalTitle.textContent = "Masih Menyinkronkan Kertas & Teks";
+  if (els.alertModalDesc) {
+    els.alertModalDesc.textContent =
+      'Download tidak dapat dilakukan karena masih ada kertas yang sedang memproses deteksi atau sinkronisasi teks. Harap tunggu hingga status "Menyinkronkan..." di atas selesai.';
+  }
+  if (els.alertModalBusyList) {
+    els.alertModalBusyList.innerHTML = "";
+    const rows = busyPages.length > 0
+      ? busyPages
+      : [{ pageNumber: null, fileName: "", reason: "Sinkronisasi global sedang berjalan" }];
+    rows.forEach((item) => {
+      const li = document.createElement("li");
+      li.className = "alert-busy-item";
+      const left = document.createElement("span");
+      left.className = "alert-busy-page";
+      if (item.pageNumber) {
+        left.textContent = item.fileName
+          ? `Halaman ${item.pageNumber} (${item.fileName})`
+          : `Halaman ${item.pageNumber}`;
+      } else {
+        left.textContent = "Semua Kertas";
+      }
+      const right = document.createElement("span");
+      right.className = "alert-busy-reason";
+      right.textContent = item.reason;
+      li.appendChild(left);
+      li.appendChild(right);
+      els.alertModalBusyList.appendChild(li);
+    });
+    els.alertModalBusyList.classList.remove("hidden");
+  }
+  if (els.btnOkAlert) els.btnOkAlert.textContent = "Tutup";
+  if (els.alertModal) els.alertModal.classList.remove("hidden");
+}
+
 function closeAlertModal() {
   if (els.alertModal) els.alertModal.classList.add("hidden");
+  if (els.alertModalCard) els.alertModalCard.classList.remove("is-sync-blocked");
 }
 
 function openNotPaperModal(reasonText) {
@@ -475,7 +552,8 @@ function updateProgressiveReveal() {
     els.sectionText.classList.toggle("hidden", !hasFile);
   }
   if (els.sectionOptions) {
-    els.sectionOptions.classList.toggle("hidden", !(hasFile && hasText));
+    const showOptions = Boolean(hasFile && (hasText || state.styleSyncMode !== "unchecked"));
+    els.sectionOptions.classList.toggle("hidden", !showOptions);
   }
 
   const filterDisabled = !canOpenFilterTab();
@@ -548,14 +626,52 @@ function startDetectStageMessages() {
 
 let liveSyncDelayTimer = null;
 
+function getPageSyncBusyReason(page) {
+  if (!page) return "";
+  if (page._detectInFlight) return "Deteksi kertas & garis";
+  if (page._liveInFlight || page._livePending || page._liveTimer) {
+    return "Sinkronisasi teks & pratinjau";
+  }
+  return "";
+}
+
+function getSyncingPagesSnapshot() {
+  const busy = [];
+  state.pages.forEach((p, idx) => {
+    const reason = getPageSyncBusyReason(p);
+    if (reason) {
+      busy.push({
+        pageId: p.id,
+        pageNumber: idx + 1,
+        fileName: p.fileName || "",
+        reason,
+      });
+    }
+  });
+  return busy;
+}
+
+function hasAnyPageProcessing() {
+  return state.pages.some((p) => Boolean(getPageSyncBusyReason(p)));
+}
+
+function checkAndBlockDownloadIfSyncing() {
+  const busyPages = getSyncingPagesSnapshot();
+  const liveBadgeActive = Boolean(els.liveBadge && !els.liveBadge.classList.contains("hidden"));
+  if (busyPages.length === 0 && !liveBadgeActive) {
+    return false;
+  }
+  showSyncBlockedModal(busyPages);
+  return true;
+}
+
 function _applyLiveSyncUI(visible) {
   if (els.liveBadge) els.liveBadge.classList.toggle("hidden", !visible);
   if (els.previewProgress) els.previewProgress.classList.toggle("hidden", !visible);
   if (els.previewStage) els.previewStage.classList.toggle("is-syncing", visible);
   if (els.textEditorSync) els.textEditorSync.classList.toggle("hidden", !visible);
   if (els.btnReloadPreview) {
-    const page = getActivePage();
-    const shouldSpin = Boolean(visible || (page && page._detectInFlight));
+    const shouldSpin = Boolean(visible || hasAnyPageProcessing());
     els.btnReloadPreview.classList.toggle("is-spinning", shouldSpin);
   }
 }
@@ -570,11 +686,10 @@ function setDetectLoading(on) {
   setButtonLoading(els.btnDetect, on, "Mendeteksi...");
   if (!on) {
     const page = getActivePage();
-    els.btnDetect.disabled = !Boolean(page && page.file);
+    els.btnDetect.disabled = !Boolean(page && page.file) || isPaperLockedForPage(page);
   }
   if (els.btnReloadPreview) {
-    const page = getActivePage();
-    const shouldSpin = Boolean(on || (page && page._liveInFlight));
+    const shouldSpin = Boolean(on || hasAnyPageProcessing());
     els.btnReloadPreview.classList.toggle("is-spinning", shouldSpin);
   }
 }
@@ -584,7 +699,7 @@ function setLiveSyncing(on, immediate = false) {
     clearTimeout(liveSyncDelayTimer);
     liveSyncDelayTimer = null;
   }
-  if (!on) {
+  if (!on && !hasAnyPageProcessing()) {
     _applyLiveSyncUI(false);
     return;
   }
@@ -594,9 +709,10 @@ function setLiveSyncing(on, immediate = false) {
   }
   liveSyncDelayTimer = setTimeout(() => {
     liveSyncDelayTimer = null;
-    const page = getActivePage();
-    if (page && page._liveInFlight) {
+    if (hasAnyPageProcessing()) {
       _applyLiveSyncUI(true);
+    } else {
+      _applyLiveSyncUI(false);
     }
   }, 150);
 }
@@ -604,16 +720,18 @@ function setLiveSyncing(on, immediate = false) {
 function updateButtons() {
   const page = getActivePage();
   const hasFile = Boolean(page.file);
+  const paperLocked = isPaperLockedForPage(page);
   const readySingle = Boolean(page.paperId && page.text && page.text.trim());
   const readyMulti = getReadyPagesForExport().some((p) => Boolean(p.paperId && p.text && p.text.trim()));
 
-  els.btnDetect.disabled = !hasFile || Boolean(page._detectInFlight);
+  els.btnDetect.disabled = !hasFile || Boolean(page._detectInFlight) || paperLocked;
   els.btnReloadPreview.disabled = !hasFile;
   els.btnDownload.disabled = state.pages.length > 1 ? !readyMulti : !readySingle;
 }
 
 function updateChaosUI() {
   const page = getActivePage();
+  const styleLocked = isStyleLockedForPage(page);
   els.chaosSlider.value = String(page.chaosSliderVal);
   const fillPct = ((page.chaosSliderVal - 25) / 75) * 100;
   els.chaosSlider.style.setProperty("--range-pct", `${fillPct}%`);
@@ -633,8 +751,8 @@ function updateChaosUI() {
     els.btnChaosAuto.classList.remove("active");
     els.btnChaosAuto.setAttribute("aria-pressed", "false");
     els.chaosBox.classList.add("manual");
-    els.chaosSliderWrap.classList.remove("disabled");
-    els.chaosSlider.disabled = false;
+    els.chaosSliderWrap.classList.toggle("disabled", styleLocked);
+    els.chaosSlider.disabled = styleLocked;
     els.chaosSliderWrap.title = "Geser untuk membatasi tingkat keacakan tulisan & penyaringan tombol Acak";
     const tag = page.chaosSliderVal <= 40 ? "Rapi" : page.chaosSliderVal <= 75 ? "Seimbang" : "Ekstrem";
     els.chaosValueBadge.textContent = `${page.chaosSliderVal}% · ${tag}`;
@@ -718,6 +836,462 @@ function updateApplyAllUI() {
   }
 }
 
+// ── 3-State Sync Controls (Paper & Style 3-5, Keyed by Order #1) ────────────
+
+const TRI_ICON_CHECK = `<svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.6"><polyline points="3.5 8.5 6.8 11.8 12.8 4.8" stroke-linecap="round" stroke-linejoin="round" /></svg>`;
+const TRI_ICON_DIFF = `<svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M3.5 8h9" stroke-linecap="round" /></svg>`;
+
+function getPageIndex(pageId) {
+  return state.pages.findIndex((p) => p.id === pageId);
+}
+
+function getEffectiveTriStateForPage(page, kind) {
+  if (!page) return "unchecked";
+  const modeKey = kind === "paper" ? "paperSyncMode" : "styleSyncMode";
+  const propKey = kind === "paper" ? "paperSync" : "styleSync";
+  const idx = getPageIndex(page.id);
+  if (idx <= 0) return state[modeKey];
+  if (page[propKey] === "checked") return "checked";
+  if (page[propKey] === "different") return "different";
+  return state[modeKey] === "unchecked" ? "unchecked" : "different";
+}
+
+function getTriSyncLabel(kind, stateVal, isLeader) {
+  if (kind !== "paper") return "Apply all (3–5)";
+  if (stateVal === "different") return "Different";
+  if (!isLeader && stateVal === "unchecked") return "Sync";
+  return "Apply for all paper";
+}
+
+function getTriSyncTooltip(stateVal, isLeader) {
+  if (stateVal === "checked") return "Click for different";
+  if (stateVal === "different") {
+    return isLeader ? "Click to clear all setup" : "Click to apply from #1";
+  }
+  return isLeader ? "Click to apply to all" : "Click to apply from #1";
+}
+
+function isPaperLockedForPage(page = getActivePage()) {
+  if (!page) return false;
+  return getPageIndex(page.id) > 0 && getEffectiveTriStateForPage(page, "paper") === "checked";
+}
+
+function isStyleLockedForPage(page = getActivePage()) {
+  if (!page) return false;
+  return getPageIndex(page.id) > 0 && getEffectiveTriStateForPage(page, "style") === "checked";
+}
+
+function updateSyncLockUI(page = getActivePage()) {
+  const paperLocked = isPaperLockedForPage(page);
+  const styleLocked = isStyleLockedForPage(page);
+
+  if (els.dropzone) {
+    els.dropzone.classList.toggle("is-sync-locked", paperLocked);
+    els.dropzone.setAttribute("aria-disabled", paperLocked ? "true" : "false");
+  }
+  if (els.fileInput) {
+    els.fileInput.disabled = paperLocked;
+  }
+  if (els.paperSettingsRows) {
+    els.paperSettingsRows.classList.toggle("is-sync-locked", paperLocked);
+    els.paperSettingsRows.querySelectorAll("button, input").forEach((el) => {
+      if (el === els.btnDetect) return;
+      el.disabled = paperLocked;
+    });
+  }
+  if (els.styleLockZone) {
+    els.styleLockZone.classList.toggle("is-sync-locked", styleLocked);
+    els.styleLockZone.querySelectorAll("button, input").forEach((el) => {
+      if (el === els.chaosSlider) return;
+      el.disabled = styleLocked;
+    });
+  }
+  if (els.moreFontsGrid) {
+    els.moreFontsGrid.classList.toggle("is-sync-locked", styleLocked);
+    els.moreFontsGrid.querySelectorAll("button").forEach((b) => {
+      b.disabled = styleLocked;
+    });
+  }
+
+  syncStartLineControls();
+  updateChaosUI();
+  updateButtons();
+}
+
+function updateTriSyncUI(page = getActivePage()) {
+  const isLeader = getPageIndex(page && page.id) === 0;
+  [
+    ["paper", els.btnSyncPaper, els.paperSyncTooltip],
+    ["style", els.btnSyncStyle, els.styleSyncTooltip],
+  ].forEach(([kind, btnEl, tipEl]) => {
+    if (!btnEl) return;
+    const triState = getEffectiveTriStateForPage(page, kind);
+    btnEl.dataset.syncState = triState;
+    const iconEl = btnEl.querySelector(".sync-tri-icon");
+    if (iconEl) {
+      iconEl.innerHTML =
+        triState === "checked" ? TRI_ICON_CHECK : triState === "different" ? TRI_ICON_DIFF : "";
+    }
+    if (tipEl) {
+      tipEl.textContent = getTriSyncTooltip(triState, isLeader);
+    }
+    const ctrlEl = btnEl.closest(".sync-tri-control");
+    const labelEl = ctrlEl ? ctrlEl.querySelector(".sync-tri-label") : null;
+    if (labelEl) {
+      labelEl.textContent = getTriSyncLabel(kind, triState, isLeader);
+    }
+  });
+  updateSyncLockUI(page);
+}
+
+function doesPageMatchLeader(page, leader, kind) {
+  if (!page || !leader) return false;
+  if (kind === "paper") {
+    if (!leader.file) return !page.file;
+    return (
+      page.file === leader.file &&
+      page.paperId === leader.paperId &&
+      page.mode === leader.mode &&
+      page.cropMode === leader.cropMode &&
+      page.startLine === leader.startLine
+    );
+  }
+  return (
+    page.styleName === leader.styleName &&
+    page.inkWeight === leader.inkWeight &&
+    String(page.inkColor || "").toLowerCase() === String(leader.inkColor || "").toLowerCase() &&
+    String(page.seedInput ?? "") === String(leader.seedInput ?? "") &&
+    Boolean(page.chaosAuto) === Boolean(leader.chaosAuto) &&
+    (page.chaosAuto || page.chaosSliderVal === leader.chaosSliderVal)
+  );
+}
+
+function copyPaperFields(src, dst, fromSync = true) {
+  if (!src || !dst || src.id === dst.id) return;
+  dst.file = src.file;
+  dst.fileName = src.fileName;
+  dst.paperId = src.paperId;
+  dst.totalLines = src.totalLines;
+  dst.mode = src.mode;
+  dst.cropMode = src.cropMode;
+  dst.startLine = clampStartLine(src.startLine, src);
+  dst.previews.lines = src.previews.lines;
+  dst.previews.paper = src.previews.paper;
+  if (!src.file) {
+    dst.previews.result = null;
+    dst.stats = null;
+  } else if (!dst.text.trim() && !dst.queuedOverflowText.trim()) {
+    dst.previews.result = src.previews.lines || src.previews.result;
+    dst.activeTab = "lines";
+  } else {
+    dst.activeTab = "result";
+  }
+  dst._paperFromSync = Boolean(fromSync);
+  dst._lostSyncedPaper = false;
+}
+
+function resetPaperFieldsToBlank(dst, fromCleanSetup = false) {
+  if (!dst) return;
+  if (dst._liveTimer) {
+    clearTimeout(dst._liveTimer);
+    dst._liveTimer = null;
+  }
+  if (dst.text && dst.text.trim() && !dst.queuedOverflowText) {
+    dst.queuedOverflowText = dst.text;
+    dst.text = "";
+  }
+  dst._lostSyncedPaper = Boolean(fromCleanSetup && dst._paperFromSync);
+  dst.file = null;
+  dst.fileName = "";
+  dst.paperId = null;
+  dst.totalLines = null;
+  dst.previews = { result: null, lines: null, paper: null };
+  dst.stats = null;
+  dst._paperFromSync = false;
+  dst._detectInFlight = false;
+  dst._liveInFlight = false;
+  dst._livePending = false;
+}
+
+function collapseDetachedOverflowPages() {
+  for (let i = state.pages.length - 1; i >= 1; i--) {
+    const cur = state.pages[i];
+    const prev = state.pages[i - 1];
+    if (!cur || !prev || cur.file || (!cur.flowFromPrev && !cur._lostSyncedPaper)) continue;
+
+    const tail = (cur.queuedOverflowText || cur.text || "").trim();
+    const joiner = cur.flowJoiner === "\n" ? "\n" : " ";
+
+    if (!prev.file) {
+      if (tail) {
+        const baseQ = (prev.queuedOverflowText || prev.text || "").trim();
+        prev.queuedOverflowText = baseQ ? joinAdjacentTextJS(baseQ, tail, joiner) : tail;
+        prev.text = "";
+        if (cur.flowFromPrev) prev.flowFromPrev = true;
+      }
+      if (cur._liveTimer) {
+        clearTimeout(cur._liveTimer);
+        cur._liveTimer = null;
+      }
+      if (state.activePageId === cur.id) {
+        state.activePageId = prev.id;
+      }
+      state.pages.splice(i, 1);
+      continue;
+    }
+
+    if (tail) {
+      const fittedPrev =
+        prev._pendingFittedText !== null && prev._pendingFittedText !== undefined
+          ? prev._pendingFittedText
+          : prev.text;
+      prev._pendingFittedText = fittedPrev;
+      prev._pendingOverflowTail = tail;
+      prev._pendingOverflowJoiner = joiner;
+      prev.text = fittedPrev.trim() ? joinAdjacentTextJS(fittedPrev, tail, joiner) : tail;
+      prev._renderGen++;
+      cur.queuedOverflowText = tail;
+      cur.text = "";
+      cur.flowFromPrev = true;
+      cur.autoOverflow = true;
+      cur._lostSyncedPaper = false;
+    } else if (cur.autoOverflow || cur._lostSyncedPaper) {
+      if (cur._liveTimer) {
+        clearTimeout(cur._liveTimer);
+        cur._liveTimer = null;
+      }
+      if (state.activePageId === cur.id) {
+        state.activePageId = prev.id;
+      }
+      state.pages.splice(i, 1);
+    }
+  }
+}
+
+function copyStyleFields(src, dst, fromSync = true) {
+  if (!src || !dst || src.id === dst.id) return;
+  dst.styleName = src.styleName;
+  dst.inkWeight = src.inkWeight;
+  dst.inkColor = src.inkColor;
+  dst.seedInput = src.seedInput;
+  dst.implicitSeed = src.implicitSeed;
+  dst.chaosAuto = src.chaosAuto;
+  dst.chaosSliderVal = src.chaosSliderVal;
+  dst.chaos = src.chaos;
+  dst._styleFromSync = Boolean(fromSync);
+}
+
+function resetStyleFieldsToDefault(dst) {
+  if (!dst) return;
+  dst.styleName = state.defaultStyleName || "casual";
+  dst.inkWeight = "normal";
+  dst.inkColor = "#141450";
+  dst.seedInput = "";
+  dst.implicitSeed = Math.floor(Math.random() * 999999);
+  dst.chaosAuto = true;
+  dst.chaosSliderVal = 65;
+  dst.chaos = 1.0;
+  dst._styleFromSync = false;
+}
+
+function applySyncInheritanceToNewPage(newPage) {
+  const leader = state.pages[0];
+  if (!leader) return;
+  if (state.styleSyncMode === "checked" && !state.styleJustDiverged) {
+    copyStyleFields(leader, newPage, true);
+    newPage.styleSync = "checked";
+  } else if (state.styleSyncMode !== "unchecked") {
+    newPage.styleSync = "different";
+  }
+
+  if (state.paperSyncMode === "checked" && !state.paperJustDiverged && leader.file) {
+    copyPaperFields(leader, newPage, true);
+    newPage.paperSync = "checked";
+  } else if (state.paperSyncMode !== "unchecked") {
+    newPage.paperSync = "different";
+  }
+}
+
+function reconcileSyncLeaderAfterReorder() {
+  ["paper", "style"].forEach((kind) => {
+    const modeKey = kind === "paper" ? "paperSyncMode" : "styleSyncMode";
+    const propKey = kind === "paper" ? "paperSync" : "styleSync";
+    const leader = state.pages[0];
+    if (!leader) return;
+    if (state[modeKey] === "unchecked") {
+      leader[propKey] = "unchecked";
+      state.pages.forEach((p, idx) => {
+        if (idx === 0) return;
+        if (kind === "paper" && p.file && !p._paperFromSync) {
+          p[propKey] = "different";
+        } else if (p[propKey] !== "different") {
+          p[propKey] = "unchecked";
+        }
+      });
+      return;
+    }
+    const leaderCur = leader[propKey] === "checked" ? "checked" : "different";
+    state[modeKey] = leaderCur;
+    leader[propKey] = leaderCur;
+    state.pages.forEach((p, idx) => {
+      if (idx === 0) return;
+      if (p[propKey] === "unchecked") {
+        p[propKey] = "different";
+      } else if (p[propKey] === "checked" && !doesPageMatchLeader(p, leader, kind)) {
+        p[propKey] = "different";
+      }
+    });
+  });
+}
+
+function scheduleFollowersRender(followerIds, delayMs = 90) {
+  const uniqueIds = followerIds.filter(Boolean);
+  if (!uniqueIds.length) return;
+  const leader = state.pages[0];
+  uniqueIds.forEach((pid, idx) => {
+    const p = getPageById(pid);
+    if (!p) return;
+    if (p.paperId) {
+      promoteOverflowIntoUploadedPage(p);
+      if (p.text.trim() || hasCustomFilterActive(p.filter) || p._livePending) {
+        triggerLiveRenderForPage(pid, Math.max(delayMs, 40) + idx * 55);
+      }
+    } else if (p.file && !p._detectInFlight) {
+      const waitsForLeaderDetect = Boolean(
+        leader &&
+          leader.id !== p.id &&
+          leader._detectInFlight &&
+          p.file === leader.file &&
+          p.mode === leader.mode &&
+          p.cropMode === leader.cropMode
+      );
+      if (!waitsForLeaderDetect) {
+        detectPaperForPage(pid, false);
+      }
+    }
+  });
+}
+
+function propagateFromLeader(kind, includeOnlyChecked = true, delayMs = 90) {
+  const leader = state.pages[0];
+  if (!leader) return;
+  const propKey = kind === "paper" ? "paperSync" : "styleSync";
+  const targets = [];
+
+  state.pages.forEach((p, idx) => {
+    if (idx === 0) return;
+    if (includeOnlyChecked && p[propKey] !== "checked") return;
+    p[propKey] = "checked";
+    if (kind === "paper") {
+      copyPaperFields(leader, p, true);
+    } else {
+      copyStyleFields(leader, p, true);
+    }
+    targets.push(p.id);
+  });
+
+  renderPreviewStack();
+  renderMoreGrid();
+  updateProgressiveReveal();
+  scheduleFollowersRender(targets, delayMs);
+}
+
+function handleTriSyncClick(kind) {
+  const active = getActivePage();
+  const leader = state.pages[0];
+  if (!active || !leader) return;
+  const idx = getPageIndex(active.id);
+  const modeKey = kind === "paper" ? "paperSyncMode" : "styleSyncMode";
+  const divergedKey = kind === "paper" ? "paperJustDiverged" : "styleJustDiverged";
+  const propKey = kind === "paper" ? "paperSync" : "styleSync";
+  const fromSyncKey = kind === "paper" ? "_paperFromSync" : "_styleFromSync";
+
+  if (idx === 0) {
+    const cur = state[modeKey];
+    if (cur === "unchecked") {
+      state[modeKey] = "checked";
+      state[divergedKey] = false;
+      leader[propKey] = "checked";
+      leader[fromSyncKey] = false;
+      propagateFromLeader(kind, false, 60);
+    } else if (cur === "checked") {
+      state[modeKey] = "different";
+      leader[propKey] = "different";
+    } else {
+      state[modeKey] = "unchecked";
+      state[divergedKey] = false;
+      const toRerender = [];
+      state.pages.forEach((p, i) => {
+        p[propKey] = "unchecked";
+        if (i === 0) {
+          p[fromSyncKey] = false;
+          return;
+        }
+        if (kind === "paper") {
+          if (p._paperFromSync) {
+            resetPaperFieldsToBlank(p, true);
+          }
+        } else if (p._styleFromSync) {
+          resetStyleFieldsToDefault(p);
+          if (p.paperId) toRerender.push(p.id);
+        }
+      });
+      if (kind === "paper") {
+        collapseDetachedOverflowPages();
+        syncDomFromActivePage();
+      }
+      if (toRerender.length) scheduleFollowersRender(toRerender, 60);
+    }
+  } else {
+    const cur = getEffectiveTriStateForPage(active, kind);
+    if (cur === "checked") {
+      active[propKey] = "different";
+      active[fromSyncKey] = false;
+      state[divergedKey] = true;
+    } else {
+      active[propKey] = "checked";
+      if (kind === "paper") {
+        copyPaperFields(leader, active, true);
+      } else {
+        copyStyleFields(leader, active, true);
+      }
+      scheduleFollowersRender([active.id], 20);
+      syncDomFromActivePage();
+    }
+  }
+
+  updateTriSyncUI();
+  renderPreviewStack();
+  renderMoreGrid();
+  updateButtons();
+  updateProgressiveReveal();
+}
+
+function onPagePropertyEdited(kind, page, renderDelayMs = 0, deferLeaderUntilDetect = false) {
+  if (!page) return;
+  const idx = getPageIndex(page.id);
+  const modeKey = kind === "paper" ? "paperSyncMode" : "styleSyncMode";
+  const divergedKey = kind === "paper" ? "paperJustDiverged" : "styleJustDiverged";
+  const propKey = kind === "paper" ? "paperSync" : "styleSync";
+  const fromSyncKey = kind === "paper" ? "_paperFromSync" : "_styleFromSync";
+
+  if (idx === 0) {
+    const hasSyncedFollower = state.pages.some((p, i) => i > 0 && p[propKey] === "checked");
+    if (!deferLeaderUntilDetect && (state[modeKey] === "checked" || hasSyncedFollower)) {
+      propagateFromLeader(kind, true, Math.max(renderDelayMs, 75));
+    }
+  } else if (idx > 0 && (kind === "paper" || getEffectiveTriStateForPage(page, kind) === "checked")) {
+    page[propKey] = "different";
+    page[fromSyncKey] = false;
+    state[divergedKey] = true;
+    updateTriSyncUI(page);
+  }
+
+  if (kind === "style") {
+    triggerLiveRenderForPage(page.id, renderDelayMs);
+  }
+}
+
 function updateFilterUI() {
   const page = getActivePage();
   const f = page.filter;
@@ -757,7 +1331,375 @@ function updateFilterUI() {
   updateApplyAllUI();
 }
 
+// ── Multi-Page Right Preview Stack, Scroll-Spy & Drag-Scroll ─────────────────
+
+let previewScrollRaf = null;
+let scrollSpyTargetPageId = null;
+let scrollSpySuppressUntil = 0;
+let suppressPreviewCardClickUntil = 0;
+let rightScrollResizeObserver = null;
+
+function joinAdjacentTextJS(leftText, rightText, joiner = " ") {
+  const left = String(leftText || "").replace(/\r\n/g, "\n");
+  const right = String(rightText || "").replace(/\r\n/g, "\n").trimStart();
+  if (!right) return left;
+  if (!left.trim()) return right;
+  const useNl =
+    joiner === "\n" ||
+    left.endsWith("\n") ||
+    right.startsWith("|") ||
+    right.startsWith("- ") ||
+    right.startsWith("* ");
+  return useNl
+    ? `${left.replace(/[ \t]+$/, "")}\n${right}`
+    : `${left.trimEnd()} ${right}`;
+}
+
+function createPreviewCardElement(page) {
+  const card = document.createElement("article");
+  card.className = "preview-page-card";
+  card.dataset.pageId = page.id;
+
+  const bar = document.createElement("div");
+  bar.className = "preview-card-bar";
+
+  const tag = document.createElement("span");
+  tag.className = "preview-card-page-tag";
+
+  const activePill = document.createElement("span");
+  activePill.className = "preview-card-active-pill";
+  activePill.textContent = "Active";
+  activePill.setAttribute("aria-hidden", "true");
+
+  bar.appendChild(tag);
+  bar.appendChild(activePill);
+
+  const body = document.createElement("div");
+  body.className = "preview-card-body";
+
+  card.appendChild(bar);
+  card.appendChild(body);
+
+  card.addEventListener("click", (e) => {
+    if (Date.now() < suppressPreviewCardClickUntil) return;
+    if (state.activePageId !== page.id) {
+      selectPage(page.id, { scrollRight: true });
+    }
+  });
+
+  card.addEventListener("dragover", (e) => {
+    if (page.file || isPaperLockedForPage(page)) return;
+    e.preventDefault();
+  });
+
+  card.addEventListener("drop", (e) => {
+    if (page.file || isPaperLockedForPage(page) || !e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
+    e.preventDefault();
+    if (state.activePageId !== page.id) {
+      selectPage(page.id, { scrollRight: false });
+    }
+    setFile(e.dataTransfer.files[0]);
+  });
+
+  return card;
+}
+
+function updatePreviewCardContents(card, page, idx) {
+  const isActive = page.id === state.activePageId;
+  card.classList.toggle("is-active-page", isActive);
+
+  const tagEl = card.querySelector(".preview-card-page-tag");
+  if (tagEl) {
+    tagEl.textContent = page.fileName
+      ? `Halaman ${idx + 1} · ${page.fileName}`
+      : `Halaman ${idx + 1}`;
+  }
+
+  const body = card.querySelector(".preview-card-body");
+  if (!body) return;
+
+  const src = page.previews[page.activeTab] || page.previews.result || page.previews.lines;
+
+  if (page.file && src) {
+    let img = body.querySelector("img.preview-card-img");
+    if (!img) {
+      body.innerHTML = "";
+      img = document.createElement("img");
+      img.className = "preview-card-img";
+      img.draggable = false;
+      body.appendChild(img);
+    }
+    img.alt = `Pratinjau halaman ${idx + 1}`;
+    if (img.dataset.renderedSrc !== src) {
+      img.dataset.renderedSrc = src;
+      img.src = src;
+    }
+
+    const oldDot = body.querySelector(".preview-card-loading-dot");
+    if (oldDot) oldDot.remove();
+  } else {
+    const paperLocked = isPaperLockedForPage(page);
+    const queued = (page.queuedOverflowText || page.text || "").trim();
+    const wordsCount = queued ? queued.split(/\s+/).filter(Boolean).length : 0;
+    const renderKey = `blank|${page.file ? "busy" : "empty"}|${paperLocked ? "locked" : "open"}|${queued}`;
+    if (body.dataset.blankKey !== renderKey) {
+      body.dataset.blankKey = renderKey;
+      body.innerHTML = "";
+      const placeholder = document.createElement("div");
+      placeholder.className = `preview-blank-placeholder${paperLocked ? " is-sync-locked" : ""}`;
+      placeholder.title = page.file
+        ? "Memuat pratinjau kertas..."
+        : paperLocked
+          ? "Terkunci oleh Apply for all paper (ubah ke Different di kontrol kertas untuk memilih kertas sendiri)"
+          : "Belum ada foto kertas — unggah lewat panel 1. Gambar Kertas di kiri";
+
+      const head = document.createElement("div");
+      head.className = "preview-blank-head";
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "preview-blank-title";
+      titleSpan.textContent = page.file
+        ? `Halaman ${idx + 1} · Memuat kertas`
+        : queued
+          ? `Halaman ${idx + 1} · Lanjutan Teks`
+          : `Halaman ${idx + 1} · Menunggu Kertas`;
+      const subSpan = document.createElement("span");
+      subSpan.className = "preview-blank-sub";
+      subSpan.textContent = queued ? `${wordsCount} kata siap ditulis` : "Slot kosong";
+      head.appendChild(titleSpan);
+      head.appendChild(subSpan);
+
+      const snippet = document.createElement("div");
+      snippet.className = "preview-queued-snippet";
+      if (queued) {
+        snippet.textContent = queued;
+      } else {
+        const emptyHint = document.createElement("span");
+        emptyHint.className = "preview-queued-empty";
+        emptyHint.textContent = "Teks lanjutan akan otomatis tampil di sini sebelum kertas dipilih.";
+        snippet.appendChild(emptyHint);
+      }
+
+      placeholder.appendChild(head);
+      placeholder.appendChild(snippet);
+      if (page.file) {
+        const cta = document.createElement("span");
+        cta.className = "preview-blank-cta";
+        cta.textContent = "Memproses deteksi garis...";
+        placeholder.appendChild(cta);
+      }
+      body.appendChild(placeholder);
+    }
+    delete body.dataset.renderedSrc;
+  }
+
+  if (page.file && src) {
+    delete body.dataset.blankKey;
+  }
+}
+
+function renderPreviewStack() {
+  if (!els.previewStage || !els.previewStack) return;
+
+  const isMulti = state.pages.length > 1;
+  els.previewStage.classList.toggle("is-multi-page", isMulti);
+
+  if (!isMulti) {
+    els.previewStage.classList.remove("is-dragging-scroll");
+    els.previewStack.classList.add("hidden");
+    if (els.previewStack.childElementCount > 0) {
+      els.previewStack.innerHTML = "";
+    }
+    return;
+  }
+
+  els.emptyState.classList.add("hidden");
+  els.previewImg.classList.add("hidden");
+  els.previewImg.removeAttribute("src");
+  els.previewStack.classList.remove("hidden");
+
+  const existingById = new Map();
+  Array.from(els.previewStack.children).forEach((el) => {
+    if (el.dataset && el.dataset.pageId) {
+      existingById.set(el.dataset.pageId, el);
+    }
+  });
+
+  const orderedNodes = state.pages.map((page, idx) => {
+    let card = existingById.get(page.id);
+    if (!card) {
+      card = createPreviewCardElement(page);
+    } else {
+      existingById.delete(page.id);
+    }
+    updatePreviewCardContents(card, page, idx);
+    return card;
+  });
+
+  existingById.forEach((orphan) => orphan.remove());
+
+  orderedNodes.forEach((node, idx) => {
+    const currentAtIdx = els.previewStack.children[idx];
+    if (currentAtIdx !== node) {
+      els.previewStack.insertBefore(node, currentAtIdx || null);
+    }
+  });
+}
+
+function computeTargetScrollTopForCard(card) {
+  if (!card || !els.previewStage) return 0;
+  const stageH = els.previewStage.clientHeight;
+  const cardTop = card.offsetTop;
+  const cardH = card.offsetHeight;
+  const ideal = cardH <= stageH ? cardTop - (stageH - cardH) / 2 : cardTop - 10;
+  const maxScroll = Math.max(0, els.previewStage.scrollHeight - stageH);
+  return Math.max(0, Math.min(ideal, maxScroll));
+}
+
+function scrollRightPreviewToPage(pageId, smooth = true) {
+  if (state.pages.length <= 1 || !els.previewStage || !els.previewStack) return;
+  scrollSpyTargetPageId = pageId;
+  scrollSpySuppressUntil = performance.now() + (smooth ? 950 : 120);
+
+  requestAnimationFrame(() => {
+    const card = els.previewStack.querySelector(`.preview-page-card[data-page-id="${pageId}"]`);
+    if (!card) return;
+    const targetTop = computeTargetScrollTopForCard(card);
+    els.previewStage.scrollTo({
+      top: targetTop,
+      behavior: smooth ? "smooth" : "auto",
+    });
+  });
+}
+
+function detectVisibleActivePageFromScroll() {
+  if (state.pages.length <= 1 || !els.previewStage || !els.previewStack) return;
+
+  if (scrollSpyTargetPageId) {
+    const targetCard = els.previewStack.querySelector(
+      `.preview-page-card[data-page-id="${scrollSpyTargetPageId}"]`
+    );
+    const settled =
+      !targetCard ||
+      Math.abs(els.previewStage.scrollTop - computeTargetScrollTopForCard(targetCard)) <= 8;
+    if (!settled && performance.now() < scrollSpySuppressUntil) {
+      return;
+    }
+    scrollSpyTargetPageId = null;
+  }
+
+  const stageRect = els.previewStage.getBoundingClientRect();
+  if (stageRect.height <= 0) return;
+  const stageCenterY = stageRect.top + stageRect.height / 2;
+
+  let bestId = null;
+  let bestScore = -1;
+  let bestCenterDist = Infinity;
+
+  const cards = els.previewStack.querySelectorAll(".preview-page-card");
+  cards.forEach((card) => {
+    const rect = card.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const overlapTop = Math.max(rect.top, stageRect.top);
+    const overlapBot = Math.min(rect.bottom, stageRect.bottom);
+    const visiblePx = Math.max(0, overlapBot - overlapTop);
+    if (visiblePx <= 0) return;
+
+    const cardFrac = visiblePx / rect.height;
+    const stageFrac = visiblePx / stageRect.height;
+    // Syarat aktivasi >= 70% kemunculan card / tinggi panel kanan
+    if (cardFrac < 0.7 && stageFrac < 0.7) return;
+
+    const cardCenterY = (rect.top + rect.bottom) / 2;
+    const centerDist = Math.abs(cardCenterY - stageCenterY);
+    if (
+      visiblePx > bestScore + 4 ||
+      (Math.abs(visiblePx - bestScore) <= 4 && centerDist < bestCenterDist)
+    ) {
+      bestScore = visiblePx;
+      bestCenterDist = centerDist;
+      bestId = card.dataset.pageId || null;
+    }
+  });
+
+  if (bestId && bestId !== state.activePageId && performance.now() >= scrollSpySuppressUntil) {
+    selectPage(bestId, { scrollRight: false, syncMoreScroll: true, fromScrollSpy: true });
+  }
+}
+
+function scheduleScrollSpy() {
+  if (performance.now() < scrollSpySuppressUntil && !scrollSpyTargetPageId) return;
+  if (previewScrollRaf !== null) return;
+  previewScrollRaf = requestAnimationFrame(() => {
+    previewScrollRaf = null;
+    detectVisibleActivePageFromScroll();
+  });
+}
+
+(function setupRightStageScrollAndDrag() {
+  if (!els.previewStage) return;
+
+  els.previewStage.addEventListener("scroll", scheduleScrollSpy, { passive: true });
+  els.previewStage.addEventListener(
+    "wheel",
+    () => {
+      scrollSpyTargetPageId = null;
+      scrollSpySuppressUntil = 0;
+    },
+    { passive: true }
+  );
+
+  let dragScroll = null;
+  els.previewStage.addEventListener("pointerdown", (e) => {
+    if (state.pages.length <= 1 || e.button !== 0) return;
+    if (e.target.closest("button, input, textarea, select, a")) return;
+    scrollSpyTargetPageId = null;
+    scrollSpySuppressUntil = 0;
+    dragScroll = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startTop: els.previewStage.scrollTop,
+      moved: false,
+    };
+  });
+
+  window.addEventListener("pointermove", (e) => {
+    if (!dragScroll || e.pointerId !== dragScroll.pointerId) return;
+    const dy = e.clientY - dragScroll.startY;
+    if (!dragScroll.moved && Math.abs(dy) > 4) {
+      dragScroll.moved = true;
+      els.previewStage.classList.add("is-dragging-scroll");
+    }
+    if (dragScroll.moved) {
+      els.previewStage.scrollTop = dragScroll.startTop - dy;
+    }
+  });
+
+  const stopDragScroll = (e) => {
+    if (!dragScroll || e.pointerId !== dragScroll.pointerId) return;
+    if (dragScroll.moved) {
+      suppressPreviewCardClickUntil = Date.now() + 140;
+      els.previewStage.classList.remove("is-dragging-scroll");
+      scheduleScrollSpy();
+    }
+    dragScroll = null;
+  };
+  window.addEventListener("pointerup", stopDragScroll);
+  window.addEventListener("pointercancel", stopDragScroll);
+
+  if (typeof ResizeObserver !== "undefined") {
+    rightScrollResizeObserver = new ResizeObserver(() => {
+      if (state.pages.length > 1) scheduleScrollSpy();
+    });
+    rightScrollResizeObserver.observe(els.previewStage);
+  }
+})();
+
 function renderActivePreview() {
+  if (state.pages.length > 1) {
+    renderPreviewStack();
+    return;
+  }
+  renderPreviewStack();
   const page = getActivePage();
   const src = page.previews[page.activeTab];
   if (src) {
@@ -820,12 +1762,13 @@ function syncDomFromActivePage() {
   els.startLineInput.value = String(page.startLine);
   syncStartLineControls();
 
-  // Text
-  els.textInput.value = page.text;
-  if (els.textEditorTextarea && els.textEditorTextarea.value !== page.text) {
-    els.textEditorTextarea.value = page.text;
+  // Text (tampilkan pesan placeholder siap-tulis atau isi teks aktif)
+  const effectiveDisplayText = page.text;
+  els.textInput.value = effectiveDisplayText;
+  if (els.textEditorTextarea && els.textEditorTextarea.value !== effectiveDisplayText) {
+    els.textEditorTextarea.value = effectiveDisplayText;
   }
-  syncTextEditorMeta(page.text);
+  syncTextEditorMeta(effectiveDisplayText);
   syncTableBorderUI(page);
 
   // Style (primary + More font card)
@@ -852,6 +1795,9 @@ function syncDomFromActivePage() {
   els.seedInput.value = page.seedInput;
   updateChaosUI();
 
+  // 3-State Sync Indicators (Paper & Style 3-5)
+  updateTriSyncUI(page);
+
   // Filter
   updateFilterUI();
 
@@ -860,41 +1806,86 @@ function syncDomFromActivePage() {
   renderActivePreview();
   syncStatsBarUI();
   setDetectLoading(Boolean(page._detectInFlight));
-  setLiveSyncing(Boolean(page._liveInFlight), Boolean(page._liveInFlight));
+  setLiveSyncing(hasAnyPageProcessing(), hasAnyPageProcessing());
 
   updateButtons();
   updateProgressiveReveal();
 }
 
-// ── Multi-Page Management (More Tab) ─────────────────────────────────────────
+// ── Multi-Page Management (More Tab & Right Scroll Stack) ────────────────────
 
-function selectPage(pageId) {
+function selectPage(pageId, opts = {}) {
   const target = getPageById(pageId);
   if (!target) return;
-  if (isTextEditorOpen() && state.activePageId !== target.id) {
+  const scrollRight = Boolean(opts.scrollRight);
+  const syncMoreScroll = Boolean(opts.syncMoreScroll);
+  const preserveEditor = Boolean(opts.preserveEditor);
+  const fromScrollSpy = Boolean(opts.fromScrollSpy);
+
+  if (!fromScrollSpy) {
+    scrollSpyTargetPageId = scrollRight ? target.id : null;
+    scrollSpySuppressUntil = performance.now() + (scrollRight ? 950 : 650);
+  }
+
+  if (!preserveEditor && isTextEditorOpen() && state.activePageId !== target.id) {
     closeTextEditorModal(true);
   }
   state.activePageId = target.id;
   syncDomFromActivePage();
   renderMoreGrid();
+
+  if (scrollRight && state.pages.length > 1) {
+    scrollRightPreviewToPage(target.id, opts.smooth !== false);
+  }
+  if (syncMoreScroll && state.leftTab === "more" && els.moreGrid) {
+    requestAnimationFrame(() => {
+      const card = els.moreGrid.querySelector(`.more-card[data-page-id="${target.id}"]`);
+      if (card && typeof card.scrollIntoView === "function") {
+        card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+    });
+  }
 }
 
-function addNewBlankPage() {
+function addNewBlankPage(opts = {}) {
   if (state.pages.length >= MAX_PAGES) {
-    showErrorModal(
-      "Batas Halaman Tercapai",
-      `Maksimal ${MAX_PAGES} lembar kertas per sesi agar proses ekspor tetap ringan dan stabil.`
-    );
-    return;
+    if (!opts.silentLimit) {
+      showErrorModal(
+        "Batas Halaman Tercapai",
+        `Maksimal ${MAX_PAGES} lembar kertas per sesi agar proses ekspor tetap ringan dan stabil.`
+      );
+    }
+    return null;
   }
+
   const newPage = createBlankPage(
     state.defaultStyleName,
     state.applyFilterAll ? state.globalFilter : null
   );
-  state.pages.push(newPage);
-  state.activePageId = newPage.id;
-  syncDomFromActivePage();
-  renderMoreGrid();
+  applySyncInheritanceToNewPage(newPage);
+
+  if (opts.autoOverflow) newPage.autoOverflow = true;
+  if (opts.flowFromPrev) newPage.flowFromPrev = true;
+  if (opts.flowJoiner) newPage.flowJoiner = opts.flowJoiner;
+
+  const insertAt =
+    Number.isInteger(opts.insertIndex) && opts.insertIndex >= 0 && opts.insertIndex <= state.pages.length
+      ? opts.insertIndex
+      : state.pages.length;
+  state.pages.splice(insertAt, 0, newPage);
+
+  if (opts.activate !== false) {
+    state.activePageId = newPage.id;
+    syncDomFromActivePage();
+    renderMoreGrid();
+    scrollRightPreviewToPage(newPage.id, true);
+  } else {
+    renderPreviewStack();
+    renderMoreGrid();
+    updateButtons();
+    updateProgressiveReveal();
+  }
+  return newPage;
 }
 
 function deletePage(pageId) {
@@ -907,17 +1898,32 @@ function deletePage(pageId) {
     clearTimeout(target._liveTimer);
     target._liveTimer = null;
   }
+  target.file = null;
+  target.previews = { result: null, lines: null, paper: null };
+  target.stats = null;
+
+  if (idx > 0) {
+    const prev = state.pages[idx - 1];
+    if (prev && target.flowFromPrev) {
+      prev._pendingFittedText = null;
+      prev._pendingOverflowTail = "";
+    }
+  }
 
   state.pages.splice(idx, 1);
+  reconcileSyncLeaderAfterReorder();
 
   if (state.activePageId === pageId) {
     const nextIdx = Math.min(idx, state.pages.length - 1);
     state.activePageId = state.pages[nextIdx].id;
     syncDomFromActivePage();
   } else {
+    updateTriSyncUI();
+    renderActivePreview();
     updateButtons();
     updateProgressiveReveal();
   }
+  setLiveSyncing(hasAnyPageProcessing(), hasAnyPageProcessing());
   renderMoreGrid();
 }
 
@@ -929,6 +1935,9 @@ function movePageInOrder(draggedId, targetId) {
 
   const [moved] = state.pages.splice(fromIdx, 1);
   state.pages.splice(toIdx, 0, moved);
+  reconcileSyncLeaderAfterReorder();
+  updateTriSyncUI();
+  renderPreviewStack();
   renderMoreGrid();
 }
 
@@ -981,7 +1990,7 @@ function renderMoreGrid() {
       card.appendChild(delBtn);
     }
 
-    // Thumbnail / Blank White Sheet
+    // Thumbnail / Blank White Sheet (+ queued text snippet when waiting)
     const thumb = document.createElement("div");
     const isPageBusy = Boolean(page._detectInFlight || page._liveInFlight);
     thumb.className = `more-card-thumb${isPageBusy ? " is-loading" : ""}`;
@@ -993,14 +2002,26 @@ function renderMoreGrid() {
       img.alt = `Pratinjau halaman ${idx + 1}`;
       thumb.appendChild(img);
     } else {
+      const queued = (page.queuedOverflowText || page.text || "").trim();
       const blank = document.createElement("div");
       blank.className = "more-blank-sheet";
-      blank.innerHTML = `
-        <div class="more-blank-lines" aria-hidden="true">
-          <span></span><span></span><span></span>
-        </div>
-        <span class="more-blank-label">${page.file ? "Memuat..." : "Kertas Kosong"}</span>
-      `;
+      if (queued && !page.file) {
+        const snEl = document.createElement("div");
+        snEl.className = "more-blank-preview";
+        snEl.textContent = queued;
+        const lblEl = document.createElement("span");
+        lblEl.className = "more-blank-label";
+        lblEl.textContent = "Menunggu Kertas";
+        blank.appendChild(snEl);
+        blank.appendChild(lblEl);
+      } else {
+        blank.innerHTML = `
+          <div class="more-blank-lines" aria-hidden="true">
+            <span></span><span></span><span></span>
+          </div>
+          <span class="more-blank-label">${page.file ? "Memuat..." : "Kertas Kosong"}</span>
+        `;
+      }
       thumb.appendChild(blank);
     }
     if (isPageBusy) {
@@ -1022,18 +2043,25 @@ function renderMoreGrid() {
 
     const metaSpan = document.createElement("span");
     metaSpan.className = "more-card-meta";
+    const queuedTrim = (page.queuedOverflowText || "").trim();
     const lineCnt = page.text && page.text.trim() ? page.text.split("\n").length : 0;
-    metaSpan.textContent = !page.file ? "Kosong" : lineCnt > 0 ? `${lineCnt} baris` : "Siap isi";
+    metaSpan.textContent = !page.file
+      ? queuedTrim
+        ? "Lanjutan"
+        : "Kosong"
+      : lineCnt > 0
+        ? `${lineCnt} baris`
+        : "Siap isi";
     foot.appendChild(nameSpan);
     foot.appendChild(metaSpan);
     card.appendChild(foot);
 
-    // Select page on click or Enter/Space
-    card.addEventListener("click", () => selectPage(page.id));
+    // Select page on click or Enter/Space -> smooth scroll right card to 100% view
+    card.addEventListener("click", () => selectPage(page.id, { scrollRight: true }));
     card.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        selectPage(page.id);
+        selectPage(page.id, { scrollRight: true });
       }
     });
 
@@ -1095,40 +2123,32 @@ function renderMoreGrid() {
     <span class="more-add-label">${atLimit ? `Maksimal ${MAX_PAGES} Kertas` : "Tambah Kertas"}</span>
   `;
   if (!atLimit) {
-    addCard.addEventListener("click", addNewBlankPage);
+    addCard.addEventListener("click", () => addNewBlankPage());
   }
   els.moreGrid.appendChild(addCard);
 }
 
-// ── File Upload & Clear (Isolated per Page) ──────────────────────────────────
+// ── File Upload & Clear (Isolated / Synced via Page #1) ──────────────────────
 
 function clearUploadedFile(targetPageId = null) {
   const page = getPageById(targetPageId || state.activePageId);
   if (!page) return;
-  if (page._liveTimer) {
-    clearTimeout(page._liveTimer);
-    page._liveTimer = null;
-  }
-  page.file = null;
-  page.fileName = "";
-  page.paperId = null;
-  page.totalLines = null;
-  page.previews = { result: null, lines: null, paper: null };
-  page.stats = null;
-  page._detectInFlight = false;
-  page._liveInFlight = false;
-  page._livePending = false;
+  resetPaperFieldsToBlank(page);
 
   if (page.id === state.activePageId) {
     if (isTextEditorOpen()) closeTextEditorModal(true);
     syncDomFromActivePage();
+  } else {
+    renderPreviewStack();
   }
+  setLiveSyncing(hasAnyPageProcessing(), hasAnyPageProcessing());
   renderMoreGrid();
 }
 
 function setFile(file) {
   if (!file) return;
   const page = getActivePage();
+  if (isPaperLockedForPage(page)) return;
   const pageId = page.id;
 
   if (page._liveTimer) {
@@ -1141,7 +2161,10 @@ function setFile(file) {
   page.totalLines = null;
   page.stats = null;
   page.previews = { result: null, lines: null, paper: null };
+  page._paperFromSync = false;
+  page._lostSyncedPaper = false;
 
+  onPagePropertyEdited("paper", page, 0, true);
   syncDomFromActivePage();
   renderMoreGrid();
 
@@ -1150,12 +2173,14 @@ function setFile(file) {
     const p = getPageById(pageId);
     if (!p || p.file !== file) return;
     p.previews.result = e.target.result;
-    if (!p.text.trim()) {
+    if (!p.text.trim() && !p.queuedOverflowText.trim()) {
       p.activeTab = "lines";
     }
     if (state.activePageId === pageId) {
       syncTabUI();
       renderActivePreview();
+    } else {
+      renderPreviewStack();
     }
     renderMoreGrid();
   };
@@ -1205,12 +2230,14 @@ function getStartLine() {
 
 function syncStartLineControls() {
   const page = getActivePage();
+  const paperLocked = isPaperLockedForPage(page);
   const hasLimit = Number.isFinite(page.totalLines) && page.totalLines >= 1;
   const maxL = getMaxStartLineForPage(page);
   const cur = clampStartLine(page.startLine, page);
 
   els.startLineInput.min = "1";
   els.startLineInput.max = String(maxL);
+  els.startLineInput.disabled = paperLocked;
 
   if (hasLimit && els.startLineRange) {
     els.startLineRange.textContent = `(1–${page.totalLines})`;
@@ -1220,8 +2247,224 @@ function syncStartLineControls() {
     els.startLineRange.classList.add("hidden");
   }
 
-  if (els.btnLineDec) els.btnLineDec.disabled = cur <= 1;
-  if (els.btnLineInc) els.btnLineInc.disabled = cur >= maxL;
+  if (els.btnLineDec) els.btnLineDec.disabled = paperLocked || cur <= 1;
+  if (els.btnLineInc) els.btnLineInc.disabled = paperLocked || cur >= maxL;
+}
+
+// ── Text Flow Helper & Auto-Spill / Pull Cascade ─────────────────────────────
+
+function promoteOverflowIntoUploadedPage(targetPage) {
+  if (!targetPage || !targetPage.paperId) return false;
+  const idx = getPageIndex(targetPage.id);
+  let promoted = false;
+
+  if (idx > 0) {
+    const prevPage = state.pages[idx - 1];
+    if (prevPage && prevPage._pendingOverflowTail && prevPage._pendingOverflowTail.trim()) {
+      const tail = prevPage._pendingOverflowTail;
+      const fitted = prevPage._pendingFittedText !== null ? prevPage._pendingFittedText : prevPage.text;
+      const joiner = prevPage._pendingOverflowJoiner || " ";
+
+      prevPage.text = fitted;
+      prevPage._pendingFittedText = null;
+      prevPage._pendingOverflowTail = "";
+      prevPage._renderGen++;
+
+      targetPage.queuedOverflowText = "";
+      targetPage.flowFromPrev = true;
+      targetPage.flowJoiner = joiner;
+      targetPage.text = targetPage.text.trim()
+        ? joinAdjacentTextJS(tail, targetPage.text, joiner)
+        : tail;
+      targetPage._renderGen++;
+      promoted = true;
+
+      if (state.activePageId === prevPage.id) {
+        els.textInput.value = prevPage.text;
+        syncTextEditorMeta(prevPage.text);
+      }
+      if (state.activePageId === targetPage.id) {
+        els.textInput.value = targetPage.text;
+        if (els.textEditorTextarea) els.textEditorTextarea.value = targetPage.text;
+        syncTextEditorMeta(targetPage.text);
+      }
+    }
+  }
+
+  if (targetPage.queuedOverflowText && targetPage.queuedOverflowText.trim()) {
+    const q = targetPage.queuedOverflowText.trim();
+    targetPage.text = targetPage.text.trim()
+      ? joinAdjacentTextJS(q, targetPage.text, targetPage.flowJoiner || " ")
+      : q;
+    targetPage.queuedOverflowText = "";
+    targetPage._renderGen++;
+    promoted = true;
+    if (state.activePageId === targetPage.id) {
+      els.textInput.value = targetPage.text;
+      if (els.textEditorTextarea) els.textEditorTextarea.value = targetPage.text;
+      syncTextEditorMeta(targetPage.text);
+    }
+  }
+
+  return promoted;
+}
+
+function applyTextPreserveCaret(page, nextText) {
+  const isActive = state.activePageId === page.id;
+  const activeInput =
+    isActive && isTextEditorOpen() && els.textEditorTextarea
+      ? els.textEditorTextarea
+      : isActive
+        ? els.textInput
+        : null;
+  let caretS = null;
+  let caretE = null;
+  const oldLen = (page.text || "").length;
+  if (activeInput && document.activeElement === activeInput) {
+    caretS = activeInput.selectionStart;
+    caretE = activeInput.selectionEnd;
+  }
+
+  page.text = String(nextText || "").slice(0, MAX_TEXT_CHARS);
+  page._renderGen++;
+
+  if (isActive) {
+    if (els.textInput && els.textInput.value !== page.text) {
+      els.textInput.value = page.text;
+    }
+    if (els.textEditorTextarea && els.textEditorTextarea.value !== page.text) {
+      els.textEditorTextarea.value = page.text;
+    }
+    syncTextEditorMeta(page.text);
+    if (activeInput && caretS !== null && caretE !== null) {
+      const clampedS = Math.min(caretS, Math.min(oldLen, page.text.length));
+      const clampedE = Math.min(caretE, Math.min(oldLen, page.text.length));
+      try {
+        activeInput.setSelectionRange(clampedS, clampedE);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+function handleRenderLiveFlowResult(latest, reqText, reqGen, data) {
+  if (!latest || latest.text !== reqText || latest._renderGen !== reqGen) return;
+
+  const idx = getPageIndex(latest.id);
+  if (idx === -1) return;
+
+  const overflowTxt = String(data.overflow_text || "");
+  const overflowJoiner = data.overflow_joiner === "\n" ? "\n" : " ";
+  const fittedTxt = String(data.fitted_text ?? reqText);
+
+  if (overflowTxt.trim()) {
+    let nextPage = state.pages[idx + 1];
+    const canReuseNext =
+      nextPage &&
+      (nextPage.flowFromPrev ||
+        (!nextPage.text.trim() &&
+          !nextPage.queuedOverflowText.trim() &&
+          (!nextPage.file || nextPage._paperFromSync)));
+
+    if (!canReuseNext) {
+      if (state.pages.length >= MAX_PAGES) {
+        return;
+      }
+      nextPage = addNewBlankPage({
+        insertIndex: idx + 1,
+        activate: false,
+        autoOverflow: true,
+        flowFromPrev: true,
+        flowJoiner: overflowJoiner,
+        silentLimit: true,
+      });
+      if (nextPage) {
+        nextPage.tableBorder = latest.tableBorder || "grid";
+      }
+    }
+    if (!nextPage) return;
+
+    if (!nextPage.file) {
+      // Kertas halaman berikutnya belum ada -> tampilkan placeholder + preview lanjutan
+      latest._pendingFittedText = fittedTxt;
+      latest._pendingOverflowTail = overflowTxt;
+      latest._pendingOverflowJoiner = overflowJoiner;
+      nextPage.flowFromPrev = true;
+      nextPage.flowJoiner = overflowJoiner;
+      nextPage.queuedOverflowText = overflowTxt;
+      renderPreviewStack();
+      renderMoreGrid();
+      updateProgressiveReveal();
+      return;
+    }
+
+    // Halaman berikutnya SUDAH punya kertas -> pindahkan sisa kata keluar dari halaman ini
+    latest._pendingFittedText = null;
+    latest._pendingOverflowTail = "";
+    applyTextPreserveCaret(latest, fittedTxt);
+
+    const existingNextText = String(nextPage.text || "").trim();
+    const combinedNext = existingNextText
+      ? joinAdjacentTextJS(overflowTxt, nextPage.text, overflowJoiner)
+      : overflowTxt;
+    nextPage.queuedOverflowText = "";
+    nextPage.flowFromPrev = true;
+    nextPage.flowJoiner = overflowJoiner;
+    applyTextPreserveCaret(nextPage, combinedNext);
+
+    renderPreviewStack();
+    renderMoreGrid();
+    updateButtons();
+    updateProgressiveReveal();
+    if (nextPage.paperId) {
+      triggerLiveRenderForPage(nextPage.id, 30);
+    } else if (!nextPage._detectInFlight && nextPage.file) {
+      detectPaperForPage(nextPage.id, false);
+    }
+    return;
+  }
+
+  // Tidak overflow di halaman ini
+  latest._pendingFittedText = null;
+  latest._pendingOverflowTail = "";
+
+  const nextPage = state.pages[idx + 1];
+  if (data.pulled_remaining_next !== null && data.pulled_remaining_next !== undefined) {
+    applyTextPreserveCaret(latest, fittedTxt);
+    if (nextPage && nextPage.flowFromPrev) {
+      const rem = String(data.pulled_remaining_next || "");
+      nextPage.flowJoiner = overflowJoiner;
+      if (nextPage.file) {
+        applyTextPreserveCaret(nextPage, rem);
+        if (nextPage.paperId) {
+          triggerLiveRenderForPage(nextPage.id, 30);
+        }
+      } else {
+        nextPage.queuedOverflowText = rem;
+        if (!rem.trim() && nextPage.autoOverflow && !nextPage.text.trim()) {
+          deletePage(nextPage.id);
+          return;
+        }
+      }
+      renderPreviewStack();
+      renderMoreGrid();
+      updateButtons();
+      updateProgressiveReveal();
+    }
+    return;
+  }
+
+  // User menghapus teks sebelum placeholder kosong -> bersihkan placeholder jika sudah muat 100%
+  if (nextPage && !nextPage.file && nextPage.flowFromPrev) {
+    nextPage.queuedOverflowText = "";
+    if (nextPage.autoOverflow && !nextPage.text.trim()) {
+      deletePage(nextPage.id);
+    } else {
+      renderPreviewStack();
+      renderMoreGrid();
+    }
+  }
 }
 
 // ── Backend API Calls (Scoped by Immutable pageId) ───────────────────────────
@@ -1239,6 +2482,8 @@ async function detectPaperForPage(pageId, showSpinner = true, triggerPill = null
   if (showSpinner && state.activePageId === pageId) {
     setDetectLoading(true);
   }
+  setLiveSyncing(true, true);
+  renderPreviewStack();
   if (state.leftTab === "more") {
     renderMoreGrid();
   }
@@ -1273,6 +2518,10 @@ async function detectPaperForPage(pageId, showSpinner = true, triggerPill = null
     }
     latestPage.previews.lines = `data:image/png;base64,${data.line_preview_b64}`;
     latestPage.previews.paper = `data:image/png;base64,${data.paper_preview_b64}`;
+
+    // Pindahkan sisa kata overflow dari halaman sebelumnya bila halaman ini baru mendapat kertas!
+    promoteOverflowIntoUploadedPage(latestPage);
+
     const needLiveRender = Boolean(
       latestPage.text.trim() || latestPage._livePending || hasCustomFilterActive(latestPage.filter)
     );
@@ -1290,6 +2539,14 @@ async function detectPaperForPage(pageId, showSpinner = true, triggerPill = null
       latestPage.activeTab = "lines";
     }
 
+    // Jika halaman #1 memiliki pengikut tersinkron ("Apply for all paper" / "Sync"), salin hasil deteksi ke pengikut
+    if (
+      getPageIndex(latestPage.id) === 0 &&
+      (state.paperSyncMode === "checked" || state.pages.some((p, i) => i > 0 && p.paperSync === "checked"))
+    ) {
+      propagateFromLeader("paper", true, 65);
+    }
+
     if (state.activePageId === pageId) {
       els.startLineInput.value = String(latestPage.startLine);
       syncStartLineControls();
@@ -1298,6 +2555,8 @@ async function detectPaperForPage(pageId, showSpinner = true, triggerPill = null
       updateProgressiveReveal();
       syncTabUI();
       if (!needLiveRender) renderActivePreview();
+    } else {
+      renderPreviewStack();
     }
 
     renderMoreGrid();
@@ -1323,6 +2582,8 @@ async function detectPaperForPage(pageId, showSpinner = true, triggerPill = null
     if (state.activePageId === pageId) {
       updateButtons();
     }
+    setLiveSyncing(hasAnyPageProcessing(), hasAnyPageProcessing());
+    renderPreviewStack();
     if (state.leftTab === "more") {
       renderMoreGrid();
     }
@@ -1381,9 +2642,8 @@ async function flushLiveRenderForPage(pageId) {
   }
 
   page._liveInFlight = true;
-  if (state.activePageId === pageId) {
-    setLiveSyncing(true);
-  }
+  setLiveSyncing(true);
+  renderPreviewStack();
   if (state.leftTab === "more") {
     renderMoreGrid();
   }
@@ -1394,11 +2654,21 @@ async function flushLiveRenderForPage(pageId) {
         const cur = getPageById(pageId);
         if (!cur || !cur.paperId) break;
         const reqPaperId = cur.paperId;
+        const reqText = cur.text;
+        const reqGen = cur._renderGen;
         cur._livePending = false;
+
+        const curIdx = getPageIndex(cur.id);
+        const nextPage = curIdx !== -1 ? state.pages[curIdx + 1] : null;
+        const sendNextText =
+          nextPage && nextPage.flowFromPrev && nextPage.file && nextPage.text && nextPage.text.trim()
+            ? nextPage.text
+            : "";
+        const sendJoiner = nextPage && nextPage.flowJoiner === "\n" ? "\n" : " ";
 
         const fd = new FormData();
         fd.append("paper_id", reqPaperId);
-        fd.append("text", cur.text);
+        fd.append("text", reqText);
         fd.append("style_name", cur.styleName);
         fd.append("ink_color", cur.inkColor);
         fd.append("ink_weight", cur.inkWeight);
@@ -1407,6 +2677,10 @@ async function flushLiveRenderForPage(pageId) {
         appendFilterParamsFromObj(fd, cur.filter);
         fd.append("start_line", String(clampStartLine(cur.startLine, cur)));
         fd.append("seed", getEffectiveSeedForPage(cur));
+        if (sendNextText) {
+          fd.append("next_text", sendNextText);
+          fd.append("next_joiner", sendJoiner);
+        }
 
         const res = await fetch("/api/render-live", {
           method: "POST",
@@ -1448,10 +2722,14 @@ async function flushLiveRenderForPage(pageId) {
           styleText: `Style: ${state.styleNameById[data.style_used] || data.style_used} · ${data.ink_weight || latest.inkWeight} · Acak ${chaosLabel}${filterInfo}`,
         };
 
+        handleRenderLiveFlowResult(latest, reqText, reqGen, data);
+
         if (state.activePageId === pageId) {
           syncTabUI();
           renderActivePreview();
           syncStatsBarUI();
+        } else {
+          renderPreviewStack();
         }
         renderMoreGrid();
 
@@ -1467,12 +2745,9 @@ async function flushLiveRenderForPage(pageId) {
         p._liveInFlight = false;
         p._livePromise = null;
         p._livePending = false;
-        if (state.activePageId === pageId) {
-          setLiveSyncing(false);
-        }
-      } else if (!p && state.activePageId === pageId) {
-        setLiveSyncing(false);
       }
+      setLiveSyncing(hasAnyPageProcessing(), hasAnyPageProcessing());
+      renderPreviewStack();
       if (state.leftTab === "more") {
         renderMoreGrid();
       }
@@ -1575,6 +2850,7 @@ function showDownloadError(msg) {
 }
 
 function openDownloadModal() {
+  if (checkAndBlockDownloadIfSyncing()) return;
   if (getReadyPagesForExport().length === 0) return;
   showDownloadError(null);
   state.downloadFormats.clear();
@@ -1599,11 +2875,24 @@ const DL_STAGE_LABELS = {
 };
 
 let dlProgCurrentPct = 0;
+let activeDownloadSession = null;
+
+function isAbortError(err) {
+  return Boolean(err && (err.name === "AbortError" || err.code === "ABORT_ERR" || err.isCancelled));
+}
+
+function createExportCancelledError() {
+  const err = new Error("Unduhan dibatalkan.");
+  err.name = "AbortError";
+  err.isCancelled = true;
+  return err;
+}
 
 function openDownloadProgressModal(metaText) {
   if (!els.downloadProgressModal) return;
   dlProgCurrentPct = 0;
   if (els.dlProgCard) els.dlProgCard.classList.remove("is-complete");
+  if (els.btnCancelDlProgress) els.btnCancelDlProgress.disabled = false;
   if (els.dlProgTitle) els.dlProgTitle.textContent = "Menyiapkan Unduhan";
   if (els.dlProgMeta) els.dlProgMeta.textContent = metaText || "—";
   updateDownloadProgress(2, "Menghubungi server...", "init");
@@ -1626,6 +2915,7 @@ async function finishDownloadProgressModal(message = "File berhasil diunduh!") {
   if (!els.downloadProgressModal) return;
   updateDownloadProgress(100, message, "done");
   if (els.dlProgTitle) els.dlProgTitle.textContent = "Unduhan Selesai";
+  if (els.btnCancelDlProgress) els.btnCancelDlProgress.disabled = true;
   if (els.dlProgCard) els.dlProgCard.classList.add("is-complete");
   await new Promise((resolve) => setTimeout(resolve, 560));
   closeDownloadProgressModal();
@@ -1635,10 +2925,51 @@ function closeDownloadProgressModal() {
   if (!els.downloadProgressModal) return;
   els.downloadProgressModal.classList.add("hidden");
   if (els.dlProgCard) els.dlProgCard.classList.remove("is-complete");
+  if (els.btnCancelDlProgress) els.btnCancelDlProgress.disabled = false;
+  dlProgCurrentPct = 0;
+  if (els.dlProgFill) els.dlProgFill.style.width = "0%";
+  if (els.dlProgTrack) els.dlProgTrack.setAttribute("aria-valuenow", "0");
+  if (els.dlProgPct) els.dlProgPct.textContent = "0%";
 }
 
-async function postFormWithProgressStream(url, formData, onProgress) {
-  const res = await fetch(url, { method: "POST", body: formData });
+function cancelActiveDownload() {
+  const session = activeDownloadSession;
+  if (!session || session.completed || session.cancelled) return;
+  session.cancelled = true;
+  try {
+    if (session.controller) session.controller.abort();
+  } catch {
+    /* ignore */
+  }
+  try {
+    if (session.streamReader) session.streamReader.cancel().catch(() => {});
+  } catch {
+    /* ignore */
+  }
+  try {
+    if (session.fileReader) session.fileReader.cancel().catch(() => {});
+  } catch {
+    /* ignore */
+  }
+
+  activeDownloadSession = null;
+  state.downloadInFlight = false;
+  closeDownloadProgressModal();
+  closeDownloadModal();
+  showDownloadError(null);
+  setButtonLoading(els.btnConfirmDownload, false);
+  if (els.btnCancelDownload) els.btnCancelDownload.disabled = false;
+  if (els.btnCloseDownload) els.btnCloseDownload.disabled = false;
+  syncDownloadFormatUI();
+  updateButtons();
+}
+
+async function postFormWithProgressStream(url, formData, onProgress, session = null) {
+  const signal = session && session.controller ? session.controller.signal : undefined;
+  const res = await fetch(url, { method: "POST", body: formData, signal });
+  if (session && (session.cancelled || (signal && signal.aborted))) {
+    throw createExportCancelledError();
+  }
   if (!res.ok) {
     let errBody = null;
     try {
@@ -1654,15 +2985,20 @@ async function postFormWithProgressStream(url, formData, onProgress) {
 
   if (!res.body || typeof res.body.getReader !== "function") {
     const data = await res.json();
+    if (session && (session.cancelled || (signal && signal.aborted))) {
+      throw createExportCancelledError();
+    }
     return data;
   }
 
   const reader = res.body.getReader();
+  if (session) session.streamReader = reader;
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
   let finalResult = null;
 
   const processLine = (rawLine) => {
+    if (session && (session.cancelled || (signal && signal.aborted))) return;
     const line = rawLine.trim();
     if (!line) return;
     let ev;
@@ -1684,28 +3020,62 @@ async function postFormWithProgressStream(url, formData, onProgress) {
     }
   };
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let nlIdx;
-    while ((nlIdx = buffer.indexOf("\n")) !== -1) {
-      const chunkLine = buffer.slice(0, nlIdx);
-      buffer = buffer.slice(nlIdx + 1);
-      processLine(chunkLine);
+  try {
+    while (true) {
+      if (session && (session.cancelled || (signal && signal.aborted))) {
+        throw createExportCancelledError();
+      }
+      const { value, done } = await reader.read();
+      if (session && (session.cancelled || (signal && signal.aborted))) {
+        throw createExportCancelledError();
+      }
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nlIdx;
+      while ((nlIdx = buffer.indexOf("\n")) !== -1) {
+        const chunkLine = buffer.slice(0, nlIdx);
+        buffer = buffer.slice(nlIdx + 1);
+        processLine(chunkLine);
+      }
+    }
+    if (session && (session.cancelled || (signal && signal.aborted))) {
+      throw createExportCancelledError();
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) processLine(buffer);
+
+    if (!finalResult) {
+      throw new Error("Respons unduhan tidak lengkap dari server.");
+    }
+    return finalResult;
+  } catch (err) {
+    if (session && (session.cancelled || (signal && signal.aborted) || isAbortError(err))) {
+      try {
+        await reader.cancel();
+      } catch {
+        /* ignore */
+      }
+      throw createExportCancelledError();
+    }
+    throw err;
+  } finally {
+    if (session && session.streamReader === reader) {
+      session.streamReader = null;
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
     }
   }
-  buffer += decoder.decode();
-  if (buffer.trim()) processLine(buffer);
-
-  if (!finalResult) {
-    throw new Error("Respons unduhan tidak lengkap dari server.");
-  }
-  return finalResult;
 }
 
-async function downloadFileWithProgress(url, downloadName, onProgress) {
-  const res = await fetch(url);
+async function downloadFileWithProgress(url, downloadName, onProgress, session = null) {
+  const signal = session && session.controller ? session.controller.signal : undefined;
+  const res = await fetch(url, { signal });
+  if (session && (session.cancelled || (signal && signal.aborted))) {
+    throw createExportCancelledError();
+  }
   if (!res.ok) {
     throw new Error(`Gagal mengunduh file (${res.status}).`);
   }
@@ -1713,6 +3083,9 @@ async function downloadFileWithProgress(url, downloadName, onProgress) {
   if (!res.body || typeof res.body.getReader !== "function") {
     if (onProgress) onProgress(98, "Menyimpan file ke perangkat...");
     const blob = await res.blob();
+    if (session && (session.cancelled || (signal && signal.aborted))) {
+      throw createExportCancelledError();
+    }
     const blobUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = blobUrl;
@@ -1726,47 +3099,94 @@ async function downloadFileWithProgress(url, downloadName, onProgress) {
 
   const totalBytes = Number(res.headers.get("Content-Length") || 0);
   const reader = res.body.getReader();
+  if (session) session.fileReader = reader;
   const chunks = [];
   let loaded = 0;
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    loaded += value.byteLength;
-    if (onProgress) {
-      if (totalBytes > 0) {
-        const dlFrac = Math.min(1, loaded / totalBytes);
-        const pct = 90 + dlFrac * 9;
-        const mbDone = (loaded / (1024 * 1024)).toFixed(1);
-        const mbTot = (totalBytes / (1024 * 1024)).toFixed(1);
-        onProgress(pct, `Mengunduh file (${mbDone} / ${mbTot} MB)...`);
-      } else {
-        onProgress(95, "Mengunduh file ke perangkat...");
+  try {
+    while (true) {
+      if (session && (session.cancelled || (signal && signal.aborted))) {
+        throw createExportCancelledError();
+      }
+      const { value, done } = await reader.read();
+      if (session && (session.cancelled || (signal && signal.aborted))) {
+        throw createExportCancelledError();
+      }
+      if (done) break;
+      chunks.push(value);
+      loaded += value.byteLength;
+      if (onProgress) {
+        if (totalBytes > 0) {
+          const dlFrac = Math.min(1, loaded / totalBytes);
+          const pct = 90 + dlFrac * 9;
+          const mbDone = (loaded / (1024 * 1024)).toFixed(1);
+          const mbTot = (totalBytes / (1024 * 1024)).toFixed(1);
+          onProgress(pct, `Mengunduh file (${mbDone} / ${mbTot} MB)...`);
+        } else {
+          onProgress(95, "Mengunduh file ke perangkat...");
+        }
       }
     }
-  }
 
-  const blob = new Blob(chunks, { type: res.headers.get("Content-Type") || "application/octet-stream" });
-  const blobUrl = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = blobUrl;
-  a.download = downloadName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+    if (session && (session.cancelled || (signal && signal.aborted))) {
+      throw createExportCancelledError();
+    }
+    const blob = new Blob(chunks, { type: res.headers.get("Content-Type") || "application/octet-stream" });
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = blobUrl;
+    a.download = downloadName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+  } catch (err) {
+    if (session && (session.cancelled || (signal && signal.aborted) || isAbortError(err))) {
+      try {
+        await reader.cancel();
+      } catch {
+        /* ignore */
+      }
+      throw createExportCancelledError();
+    }
+    throw err;
+  } finally {
+    if (session && session.fileReader === reader) {
+      session.fileReader = null;
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 async function downloadAsImage() {
+  if (state.downloadInFlight) return;
+  if (checkAndBlockDownloadIfSyncing()) {
+    closeDownloadModal();
+    return;
+  }
+
   const readyPages = getReadyPagesForExport();
-  if (readyPages.length === 0 || state.downloadInFlight) return;
+  if (readyPages.length === 0) return;
 
   const selected = getSelectedFormats();
   if (selected.length === 0) return;
 
   showDownloadError(null);
   state.downloadInFlight = true;
+
+  const session = {
+    id: `${Date.now()}_${Math.random()}`,
+    controller: new AbortController(),
+    streamReader: null,
+    fileReader: null,
+    cancelled: false,
+    completed: false,
+  };
+  activeDownloadSession = session;
 
   setButtonLoading(els.btnConfirmDownload, true, "Menyiapkan...");
   els.btnCancelDownload.disabled = true;
@@ -1779,6 +3199,7 @@ async function downloadAsImage() {
   openDownloadProgressModal(metaText);
 
   let ok = false;
+  let cancelled = false;
   try {
     let url;
     let downloadName;
@@ -1815,11 +3236,22 @@ async function downloadAsImage() {
 
       let data;
       try {
-        data = await postFormWithProgressStream("/api/render-stream", buildSingleForm(false), updateDownloadProgress);
+        data = await postFormWithProgressStream(
+          "/api/render-stream",
+          buildSingleForm(false),
+          updateDownloadProgress,
+          session
+        );
       } catch (err) {
+        if (session.cancelled || isAbortError(err)) throw createExportCancelledError();
         if (err && err.status === 404 && p.paperId && p.file) {
           updateDownloadProgress(5, "Mengunggah ulang kertas...", "init");
-          data = await postFormWithProgressStream("/api/render-stream", buildSingleForm(true), updateDownloadProgress);
+          data = await postFormWithProgressStream(
+            "/api/render-stream",
+            buildSingleForm(true),
+            updateDownloadProgress,
+            session
+          );
         } else {
           throw err;
         }
@@ -1870,11 +3302,22 @@ async function downloadAsImage() {
 
       let data;
       try {
-        data = await postFormWithProgressStream("/api/render-batch-stream", buildBatchForm(false), updateDownloadProgress);
+        data = await postFormWithProgressStream(
+          "/api/render-batch-stream",
+          buildBatchForm(false),
+          updateDownloadProgress,
+          session
+        );
       } catch (err) {
+        if (session.cancelled || isAbortError(err)) throw createExportCancelledError();
         if (err && err.status === 404 && readyPages.some((p) => p.file)) {
           updateDownloadProgress(5, "Mengunggah ulang kertas halaman...", "init");
-          data = await postFormWithProgressStream("/api/render-batch-stream", buildBatchForm(true), updateDownloadProgress);
+          data = await postFormWithProgressStream(
+            "/api/render-batch-stream",
+            buildBatchForm(true),
+            updateDownloadProgress,
+            session
+          );
         } else {
           throw err;
         }
@@ -1884,27 +3327,47 @@ async function downloadAsImage() {
       downloadName = data.filename || `handwriting.${data.ext || "pdf"}`;
     }
 
+    if (session.cancelled || session.controller.signal.aborted) {
+      throw createExportCancelledError();
+    }
     if (!url) throw new Error("File unduhan tidak tersedia dari server.");
 
     updateDownloadProgress(91, "Mengunduh file ke perangkat...", "download");
-    await downloadFileWithProgress(url, downloadName, (pct, msg) => {
-      updateDownloadProgress(pct, msg, "download");
-    });
+    await downloadFileWithProgress(
+      url,
+      downloadName,
+      (pct, msg) => {
+        updateDownloadProgress(pct, msg, "download");
+      },
+      session
+    );
 
+    if (session.cancelled || session.controller.signal.aborted) {
+      throw createExportCancelledError();
+    }
+    session.completed = true;
     await finishDownloadProgressModal("File berhasil disiapkan & diunduh!");
     ok = true;
   } catch (err) {
-    closeDownloadProgressModal();
-    els.downloadModal.classList.remove("hidden");
-    showDownloadError(err.message);
+    if (session.cancelled || isAbortError(err)) {
+      cancelled = true;
+    } else {
+      closeDownloadProgressModal();
+      els.downloadModal.classList.remove("hidden");
+      showDownloadError(err.message);
+    }
   } finally {
-    state.downloadInFlight = false;
-    setButtonLoading(els.btnConfirmDownload, false);
-    els.btnCancelDownload.disabled = false;
-    els.btnCloseDownload.disabled = false;
-    syncDownloadFormatUI();
-    updateButtons();
-    if (ok) closeDownloadModal();
+    if (activeDownloadSession === session) {
+      activeDownloadSession = null;
+      state.downloadInFlight = false;
+      closeDownloadProgressModal();
+      setButtonLoading(els.btnConfirmDownload, false);
+      els.btnCancelDownload.disabled = false;
+      els.btnCloseDownload.disabled = false;
+      syncDownloadFormatUI();
+      updateButtons();
+      if (ok || cancelled) closeDownloadModal();
+    }
   }
 }
 
@@ -1955,7 +3418,7 @@ if (els.btnMoreReload) {
       while (queue.length > 0) {
         const p = queue.shift();
         if (!p) break;
-        if (p.paperId) {
+        if (p.paperId && (p.text.trim() || hasCustomFilterActive(p.filter))) {
           await flushLiveRenderForPage(p.id);
         } else if (p.file) {
           await detectPaperForPage(p.id, false);
@@ -2014,11 +3477,29 @@ els.btnFilterReset.addEventListener("click", () => {
   }, 0);
 });
 
-els.dropzone.addEventListener("click", () => els.fileInput.click());
+els.dropzone.addEventListener("click", (e) => {
+  if (e.target.closest("#paper-sync-control")) return;
+  if (isPaperLockedForPage(getActivePage())) return;
+  els.fileInput.click();
+});
 els.fileInput.addEventListener("change", (e) => setFile(e.target.files[0]));
+
+if (els.paperSyncControl) {
+  els.paperSyncControl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    handleTriSyncClick("paper");
+  });
+}
+if (els.styleSyncControl) {
+  els.styleSyncControl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    handleTriSyncClick("style");
+  });
+}
 
 els.dropzone.addEventListener("dragover", (e) => {
   e.preventDefault();
+  if (isPaperLockedForPage(getActivePage())) return;
   els.dropzone.classList.add("dragover");
 });
 els.dropzone.addEventListener("dragleave", () => {
@@ -2027,6 +3508,7 @@ els.dropzone.addEventListener("dragleave", () => {
 els.dropzone.addEventListener("drop", (e) => {
   e.preventDefault();
   els.dropzone.classList.remove("dragover");
+  if (isPaperLockedForPage(getActivePage())) return;
   setFile(e.dataTransfer.files[0]);
 });
 
@@ -2034,14 +3516,17 @@ els.modeGroup.addEventListener("click", (e) => {
   const btn = e.target.closest(".pill");
   if (!btn) return;
   const page = getActivePage();
+  if (isPaperLockedForPage(page)) return;
   page.mode = btn.dataset.mode;
   page.startLine = clampStartLine(page.mode === "blank" ? 1 : 2, page);
+  page._paperFromSync = false;
 
   els.modeGroup.querySelectorAll(".pill").forEach((p) => {
     p.classList.toggle("active", p.dataset.mode === page.mode);
   });
   els.startLineInput.value = String(page.startLine);
   syncStartLineControls();
+  onPagePropertyEdited("paper", page, 0, Boolean(page.file));
   if (page.file) detectPaperForPage(page.id, true, btn);
 });
 
@@ -2050,18 +3535,22 @@ if (els.cropGroup) {
     const btn = e.target.closest(".pill");
     if (!btn) return;
     const page = getActivePage();
+    if (isPaperLockedForPage(page)) return;
     const nextCrop = btn.dataset.crop === "original" ? "original" : "auto";
     if (page.cropMode === nextCrop) return;
     page.cropMode = nextCrop;
+    page._paperFromSync = false;
     els.cropGroup.querySelectorAll(".pill").forEach((p) => {
       p.classList.toggle("active", p.dataset.crop === nextCrop);
     });
+    onPagePropertyEdited("paper", page, 0, Boolean(page.file));
     if (page.file) detectPaperForPage(page.id, true, btn);
   });
 }
 
 function applyValidatedStartLine(nextVal, triggerDetect = true) {
   const page = getActivePage();
+  if (triggerDetect && isPaperLockedForPage(page)) return;
   const maxL = getMaxStartLineForPage(page);
   const parsed = parseInt(String(nextVal), 10);
 
@@ -2073,8 +3562,10 @@ function applyValidatedStartLine(nextVal, triggerDetect = true) {
 
   const clamped = Math.max(1, Math.min(Number.isFinite(parsed) ? parsed : 1, maxL));
   page.startLine = clamped;
+  page._paperFromSync = false;
   els.startLineInput.value = String(clamped);
   syncStartLineControls();
+  onPagePropertyEdited("paper", page, 0);
 
   if (triggerDetect && page.file) {
     if (page.text.trim()) {
@@ -2092,6 +3583,7 @@ els.startLineInput.addEventListener("keydown", (e) => {
 
 els.startLineInput.addEventListener("input", () => {
   const page = getActivePage();
+  if (isPaperLockedForPage(page)) return;
   const raw = els.startLineInput.value.trim();
   if (raw === "") {
     syncStartLineControls();
@@ -2126,6 +3618,7 @@ els.startLineInput.addEventListener("blur", () => {
 
 if (els.btnLineDec) {
   els.btnLineDec.addEventListener("click", () => {
+    if (isPaperLockedForPage(getActivePage())) return;
     const cur = getStartLine();
     if (cur <= 1) {
       flashStartLineLimit("Baris mulai minimal baris ke-1.");
@@ -2138,6 +3631,7 @@ if (els.btnLineDec) {
 if (els.btnLineInc) {
   els.btnLineInc.addEventListener("click", () => {
     const page = getActivePage();
+    if (isPaperLockedForPage(page)) return;
     const cur = getStartLine();
     const maxL = getMaxStartLineForPage(page);
     if (cur >= maxL) {
@@ -2156,11 +3650,12 @@ els.weightGroup.addEventListener("click", (e) => {
   const btn = e.target.closest(".pill");
   if (!btn) return;
   const page = getActivePage();
+  if (isStyleLockedForPage(page)) return;
   page.inkWeight = btn.dataset.weight;
   els.weightGroup.querySelectorAll(".pill").forEach((p) => {
     p.classList.toggle("active", p.dataset.weight === page.inkWeight);
   });
-  triggerLiveRenderForPage(page.id, 0);
+  onPagePropertyEdited("style", page, 0);
 });
 
 // ── Unified Text Input & Popup Text Editor ───────────────────────────────────
@@ -2209,6 +3704,7 @@ function handleTextChange(nextText, source = "inline") {
   const page = getActivePage();
   const clamped = String(nextText || "").slice(0, MAX_TEXT_CHARS);
   page.text = clamped;
+  page._renderGen++;
 
   if (source !== "inline" && els.textInput && els.textInput.value !== clamped) {
     els.textInput.value = clamped;
@@ -2915,39 +4411,43 @@ els.swatchRow.addEventListener("click", (e) => {
   const sw = e.target.closest(".swatch");
   if (!sw) return;
   const page = getActivePage();
+  if (isStyleLockedForPage(page)) return;
   page.inkColor = sw.dataset.color;
   els.inkPicker.value = page.inkColor;
   els.swatchRow.querySelectorAll(".swatch").forEach((s) => s.classList.remove("active"));
   sw.classList.add("active");
-  triggerLiveRenderForPage(page.id, 0);
+  onPagePropertyEdited("style", page, 0);
 });
 
 els.inkPicker.addEventListener("input", (e) => {
   const page = getActivePage();
+  if (isStyleLockedForPage(page)) return;
   page.inkColor = e.target.value;
   els.swatchRow.querySelectorAll(".swatch").forEach((s) => s.classList.remove("active"));
-  triggerLiveRenderForPage(page.id, 45);
+  onPagePropertyEdited("style", page, 45);
 });
 
 els.seedInput.addEventListener("input", () => {
   const page = getActivePage();
+  if (isStyleLockedForPage(page)) return;
   page.seedInput = els.seedInput.value;
   if (page.seedInput.trim() === "") {
     page.implicitSeed = Math.floor(Math.random() * 999999);
   }
-  triggerLiveRenderForPage(page.id, 55);
+  onPagePropertyEdited("style", page, 55);
 });
 
 let randomSeedInFlight = false;
 
 els.btnRandomSeed.addEventListener("click", async () => {
   const page = getActivePage();
+  if (isStyleLockedForPage(page)) return;
   const pageId = page.id;
   if (page.chaosAuto) {
     const newSeed = String(Math.floor(Math.random() * 999999));
     page.seedInput = newSeed;
     if (state.activePageId === pageId) els.seedInput.value = newSeed;
-    triggerLiveRenderForPage(pageId, 0);
+    onPagePropertyEdited("style", page, 0);
     return;
   }
 
@@ -2967,7 +4467,7 @@ els.btnRandomSeed.addEventListener("click", async () => {
     if (target) {
       target.seedInput = seedVal;
       if (state.activePageId === pageId) els.seedInput.value = seedVal;
-      triggerLiveRenderForPage(pageId, 0);
+      onPagePropertyEdited("style", target, 0);
     }
   } catch {
     const fallback = String(Math.floor(Math.random() * 999999));
@@ -2975,33 +4475,34 @@ els.btnRandomSeed.addEventListener("click", async () => {
     if (target) {
       target.seedInput = fallback;
       if (state.activePageId === pageId) els.seedInput.value = fallback;
-      triggerLiveRenderForPage(pageId, 0);
+      onPagePropertyEdited("style", target, 0);
     }
   } finally {
     randomSeedInFlight = false;
     setButtonLoading(els.btnRandomSeed, false);
-    els.btnRandomSeed.disabled = false;
+    els.btnRandomSeed.disabled = isStyleLockedForPage(getActivePage());
   }
 });
 
 els.btnChaosAuto.addEventListener("click", () => {
   const page = getActivePage();
+  if (isStyleLockedForPage(page)) return;
   page.chaosAuto = !page.chaosAuto;
   updateChaosUI();
-  triggerLiveRenderForPage(page.id, 0);
+  onPagePropertyEdited("style", page, 0);
 });
 
 els.chaosSlider.addEventListener("input", () => {
   const page = getActivePage();
-  if (page.chaosAuto) return;
+  if (page.chaosAuto || isStyleLockedForPage(page)) return;
   page.chaosSliderVal = Number(els.chaosSlider.value);
   updateChaosUI();
-  triggerLiveRenderForPage(page.id, 35);
+  onPagePropertyEdited("style", page, 35);
 });
 
 els.btnDetect.addEventListener("click", () => {
   const page = getActivePage();
-  if (page.file) detectPaperForPage(page.id, true);
+  if (page.file && !isPaperLockedForPage(page)) detectPaperForPage(page.id, true);
 });
 
 els.btnReloadPreview.addEventListener("click", () => {
@@ -3030,6 +4531,9 @@ els.formatGrid.addEventListener("click", (e) => {
 els.btnConfirmDownload.addEventListener("click", downloadAsImage);
 els.btnCancelDownload.addEventListener("click", closeDownloadModal);
 els.btnCloseDownload.addEventListener("click", closeDownloadModal);
+if (els.btnCancelDlProgress) {
+  els.btnCancelDlProgress.addEventListener("click", cancelActiveDownload);
+}
 els.downloadModal.addEventListener("click", (e) => {
   if (e.target === els.downloadModal) closeDownloadModal();
 });
@@ -3596,7 +5100,9 @@ if (els.watermarkToggle) {
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    if (els.alertModal && !els.alertModal.classList.contains("hidden")) {
+    if (els.downloadProgressModal && !els.downloadProgressModal.classList.contains("hidden")) {
+      cancelActiveDownload();
+    } else if (els.alertModal && !els.alertModal.classList.contains("hidden")) {
       closeAlertModal();
     } else if (!els.notPaperModal.classList.contains("hidden")) {
       closeNotPaperModal();

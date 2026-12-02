@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import sys
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -234,6 +235,8 @@ async def render_live_endpoint(
     filter_shadows: float = Form(0.0),
     filter_saturation: float = Form(0.0),
     table_border: str = Form("grid"),
+    next_text: str = Form(""),
+    next_joiner: str = Form(" "),
 ):
     """Render live cepat saat user mengetik (tanpa re-upload / tulis disk)."""
     if ink_weight not in ("thin", "normal", "bold"):
@@ -243,6 +246,9 @@ async def render_live_endpoint(
     if table_border not in pipeline.VALID_TABLE_BORDERS:
         raise HTTPException(400, "table_border harus 'grid', 'minimal', atau 'none'.")
     _validate_text_length(text)
+    if next_text and len(next_text) > pipeline.MAX_TEXT_CHARS:
+        next_text = next_text[: pipeline.MAX_TEXT_CHARS]
+    eff_joiner = "\n" if next_joiner == "\n" else " "
     try:
         pipeline._hex_to_rgb(ink_color)
     except Exception:
@@ -273,6 +279,8 @@ async def render_live_endpoint(
             filter_shadows=clamped_shadows,
             filter_saturation=clamped_saturation,
             table_border=table_border,
+            next_text=next_text,
+            next_joiner=eff_joiner,
         )
         return JSONResponse(content=result)
     except NotAPaperError as e:
@@ -477,18 +485,40 @@ async def _prepare_batch_kwargs(request: Request) -> dict:
     }
 
 
-def _stream_ndjson_export(worker_fn) -> StreamingResponse:
+def _cleanup_cancelled_result(result: object) -> None:
+    if not isinstance(result, dict):
+        return
+    candidates = []
+    for key in ("output_path", "output_png_path", "output_pdf_path", "output_zip_path"):
+        val = result.get(key)
+        if val:
+            candidates.append(Path(val))
+    fname = result.get("filename")
+    if fname:
+        candidates.append(OUTPUT_DIR / str(fname))
+    pipeline._cleanup_partial_paths(candidates)
+
+
+def _stream_ndjson_export(worker_fn, request: Optional[Request] = None) -> StreamingResponse:
     """Jalankan ekspor di thread pool sambil memancarkan event progres NDJSON realtime."""
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
+    cancel_event = threading.Event()
 
     def _push(payload: dict) -> None:
+        if cancel_event.is_set():
+            raise pipeline.ExportCancelledError("Ekspor dibatalkan oleh pengguna.")
         loop.call_soon_threadsafe(queue.put_nowait, json.dumps(payload) + "\n")
 
     def _run_job() -> None:
         try:
             result = worker_fn(_push)
+            if cancel_event.is_set():
+                _cleanup_cancelled_result(result)
+                raise pipeline.ExportCancelledError("Ekspor dibatalkan oleh pengguna.")
             _push({"type": "done", "percent": 100, "result": result})
+        except pipeline.ExportCancelledError:
+            logger.info("Ekspor streaming dibatalkan oleh klien.")
         except NotAPaperError as e:
             _push({"type": "error", "status": 422, "code": "NOT_A_PAPER", "detail": str(e)})
         except (KeyError, FileNotFoundError) as e:
@@ -501,15 +531,43 @@ def _stream_ndjson_export(worker_fn) -> StreamingResponse:
         finally:
             loop.call_soon_threadsafe(queue.put_nowait, None)
 
+    async def _watch_disconnect() -> None:
+        if request is None:
+            return
+        try:
+            while not cancel_event.is_set():
+                if await request.is_disconnected():
+                    cancel_event.set()
+                    break
+                await asyncio.sleep(0.15)
+        except asyncio.CancelledError:
+            pass
+
     async def _event_gen():
         task = asyncio.create_task(run_in_threadpool(_run_job))
+        watcher = asyncio.create_task(_watch_disconnect())
         try:
             while True:
-                item = await queue.get()
+                if request is not None and await request.is_disconnected():
+                    cancel_event.set()
+                    break
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=0.2)
+                except asyncio.TimeoutError:
+                    continue
                 if item is None:
                     break
                 yield item
+        except (asyncio.CancelledError, GeneratorExit):
+            cancel_event.set()
+            raise
         finally:
+            cancel_event.set()
+            watcher.cancel()
+            try:
+                await watcher
+            except asyncio.CancelledError:
+                pass
             await task
 
     return StreamingResponse(
@@ -587,6 +645,7 @@ async def render_handwriting(
 
 @app.post("/api/render-stream")
 async def render_handwriting_stream(
+    request: Request,
     file: Optional[UploadFile] = File(None),
     paper_id: Optional[str] = Form(None),
     text: str = Form(""),
@@ -634,7 +693,8 @@ async def render_handwriting_stream(
         table_border=table_border,
     )
     return _stream_ndjson_export(
-        lambda cb: _format_single_result(pipeline.run(progress_cb=cb, **kwargs))
+        lambda cb: _format_single_result(pipeline.run(progress_cb=cb, **kwargs)),
+        request=request,
     )
 
 
@@ -661,7 +721,8 @@ async def render_batch_stream_endpoint(request: Request):
     """Export batch banyak halaman dengan stream progres NDJSON realtime."""
     kwargs = await _prepare_batch_kwargs(request)
     return _stream_ndjson_export(
-        lambda cb: _format_batch_result(pipeline.run_batch(progress_cb=cb, **kwargs))
+        lambda cb: _format_batch_result(pipeline.run_batch(progress_cb=cb, **kwargs)),
+        request=request,
     )
 
 

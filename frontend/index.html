@@ -145,7 +145,24 @@
                   </svg>
                   <span id="file-name">Pilih atau seret foto kertas (JPG / PNG)</span>
                 </div>
+                <div class="dropzone-footer">
+                  <div class="sync-tri-control" id="paper-sync-control">
+                    <span class="sync-tri-label">Apply for all paper</span>
+                    <button
+                      type="button"
+                      id="btn-sync-paper"
+                      class="sync-tri-btn"
+                      data-sync-state="unchecked"
+                      aria-label="Apply for all paper"
+                      aria-describedby="paper-sync-tooltip"
+                    >
+                      <span class="sync-tri-icon" aria-hidden="true"></span>
+                    </button>
+                    <span class="sync-tri-tooltip" id="paper-sync-tooltip" role="tooltip">Click to apply to all</span>
+                  </div>
+                </div>
               </div>
+              <div id="paper-settings-rows" class="sync-lock-zone">
               <div class="row-between mt-8">
                 <div class="pill-group" id="mode-group">
                   <button type="button" class="pill active" data-mode="auto">Auto</button>
@@ -191,6 +208,7 @@
                 </div>
               </div>
               <p id="start-line-feedback" class="line-limit-feedback hidden" aria-live="polite"></p>
+              </div><!-- /paper-settings-rows -->
             </div>
 
             <!-- 2. Text — tampil setelah gambar diupload -->
@@ -253,83 +271,101 @@
             <!-- 3+ Options — tampil setelah teks diisi -->
             <div id="section-options" class="reveal-section hidden">
 
-            <!-- 3. Style -->
-            <div class="field-group">
-              <label class="field-label">3. Gaya Tulisan</label>
-              <div class="style-grid" id="style-grid">
-                <!-- Diisi otomatis dari /api/styles -->
-              </div>
-            </div>
-
-            <!-- 4. Ketebalan Tinta -->
-            <div class="field-group">
-              <label class="field-label">4. Ketebalan Tinta</label>
-              <div class="pill-group weight-group" id="weight-group">
-                <button type="button" class="pill" data-weight="thin">Tipis</button>
-                <button type="button" class="pill active" data-weight="normal">Normal</button>
-                <button type="button" class="pill" data-weight="bold">Bold</button>
-              </div>
-            </div>
-
-            <!-- 5. Ink & Seed -->
-            <div class="field-group">
-              <div class="row-split">
-                <div>
-                  <label class="field-label">5. Warna Tinta</label>
-                  <div class="swatch-row" id="swatch-row">
-                    <button type="button" class="swatch active" data-color="#141450" style="background:#141450" title="Biru Tinta"></button>
-                    <button type="button" class="swatch" data-color="#111111" style="background:#111111" title="Hitam"></button>
-                    <button type="button" class="swatch" data-color="#444444" style="background:#444444" title="Pensil"></button>
-                    <button type="button" class="swatch" data-color="#7f1d1d" style="background:#7f1d1d" title="Merah"></button>
-                    <input type="color" id="ink-picker" value="#141450" title="Pilih warna custom" />
-                  </div>
-                </div>
-                <div>
-                  <label class="field-label" for="seed-input">Seed Variasi</label>
-                  <div class="seed-row">
-                    <input type="number" id="seed-input" placeholder="Acak" />
-                    <button type="button" id="btn-random-seed" class="btn-outline btn-sm" title="Variasi baru">
-                      Acak
-                    </button>
-                  </div>
+              <div class="row-between style-head-row">
+                <label class="field-label" style="margin-bottom: 0;">3. Gaya Tulisan</label>
+                <div class="sync-tri-control sync-tri-control--compact" id="style-sync-control">
+                  <span class="sync-tri-label">Apply all (3–5)</span>
+                  <button
+                    type="button"
+                    id="btn-sync-style"
+                    class="sync-tri-btn"
+                    data-sync-state="unchecked"
+                    aria-label="Apply font, weight, color, seed, and chaos to all pages"
+                  >
+                    <span class="sync-tri-icon" aria-hidden="true"></span>
+                    <span class="sync-tri-tooltip" id="style-sync-tooltip" role="tooltip">Click to apply to all</span>
+                  </button>
                 </div>
               </div>
 
-              <div class="chaos-box" id="chaos-box">
-                <div class="chaos-header">
-                  <label class="chaos-title" for="chaos-slider">Intensitas Acak</label>
-                  <div class="chaos-actions">
-                    <span id="chaos-value-badge" class="chaos-badge">Bebas · 100%</span>
-                    <button
-                      type="button"
-                      id="btn-chaos-auto"
-                      class="pill-toggle active"
-                      aria-pressed="true"
-                      title="Auto aktif: Acak seed bebas 100%. Matikan Auto untuk mengaktifkan batas slider."
-                    >
-                      Auto
-                    </button>
+              <div id="style-lock-zone" class="sync-lock-zone">
+                <!-- 3. Style Grid -->
+                <div class="field-group">
+                  <div class="style-grid" id="style-grid" style="margin-top: 4px;">
+                    <!-- Diisi otomatis dari /api/styles -->
                   </div>
                 </div>
-                <div class="chaos-slider-wrap disabled" id="chaos-slider-wrap" title="Matikan tombol Auto untuk mengatur batas persentase acak">
-                  <input
-                    type="range"
-                    id="chaos-slider"
-                    class="chaos-range"
-                    min="25"
-                    max="100"
-                    step="5"
-                    value="65"
-                    disabled
-                  />
-                  <div class="chaos-ticks">
-                    <span>25% Rapi</span>
-                    <span>60% Seimbang</span>
-                    <span>100% Ekstrem</span>
+
+                <!-- 4. Ketebalan Tinta -->
+                <div class="field-group">
+                  <label class="field-label">4. Ketebalan Tinta</label>
+                  <div class="pill-group weight-group" id="weight-group">
+                    <button type="button" class="pill" data-weight="thin">Tipis</button>
+                    <button type="button" class="pill active" data-weight="normal">Normal</button>
+                    <button type="button" class="pill" data-weight="bold">Bold</button>
                   </div>
                 </div>
-              </div>
-            </div>
+
+                <!-- 5. Ink & Seed -->
+                <div class="field-group">
+                  <div class="row-split">
+                    <div>
+                      <label class="field-label">5. Warna Tinta</label>
+                      <div class="swatch-row" id="swatch-row">
+                        <button type="button" class="swatch active" data-color="#141450" style="background:#141450" title="Biru Tinta"></button>
+                        <button type="button" class="swatch" data-color="#111111" style="background:#111111" title="Hitam"></button>
+                        <button type="button" class="swatch" data-color="#444444" style="background:#444444" title="Pensil"></button>
+                        <button type="button" class="swatch" data-color="#7f1d1d" style="background:#7f1d1d" title="Merah"></button>
+                        <input type="color" id="ink-picker" value="#141450" title="Pilih warna custom" />
+                      </div>
+                    </div>
+                    <div>
+                      <label class="field-label" for="seed-input">Seed Variasi</label>
+                      <div class="seed-row">
+                        <input type="number" id="seed-input" placeholder="Acak" />
+                        <button type="button" id="btn-random-seed" class="btn-outline btn-sm" title="Variasi baru">
+                          Acak
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="chaos-box" id="chaos-box">
+                    <div class="chaos-header">
+                      <label class="chaos-title" for="chaos-slider">Intensitas Acak</label>
+                      <div class="chaos-actions">
+                        <span id="chaos-value-badge" class="chaos-badge">Bebas · 100%</span>
+                        <button
+                          type="button"
+                          id="btn-chaos-auto"
+                          class="pill-toggle active"
+                          aria-pressed="true"
+                          title="Auto aktif: Acak seed bebas 100%. Matikan Auto untuk mengaktifkan batas slider."
+                        >
+                          Auto
+                        </button>
+                      </div>
+                    </div>
+                    <div class="chaos-slider-wrap disabled" id="chaos-slider-wrap" title="Matikan tombol Auto untuk mengatur batas persentase acak">
+                      <input
+                        type="range"
+                        id="chaos-slider"
+                        class="chaos-range"
+                        min="25"
+                        max="100"
+                        step="5"
+                        value="65"
+                        disabled
+                      />
+                      <div class="chaos-ticks">
+                        <span>25% Rapi</span>
+                        <span>60% Seimbang</span>
+                        <span>100% Ekstrem</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div><!-- /style-lock-zone -->
 
             </div><!-- /section-options -->
 
@@ -613,6 +649,7 @@
             <span>Setelah kertas terbaca, setiap ketikan, gaya, ketebalan, warna, &amp; seed berubah realtime di sini.</span>
           </div>
           <img id="preview-img" class="hidden" alt="Preview" />
+          <div id="preview-stack" class="preview-stack hidden" aria-label="Daftar pratinjau halaman"></div>
           <div id="loading-overlay" class="loading-overlay hidden" role="status" aria-live="polite">
             <div class="spinner"></div>
             <span id="loading-overlay-text">Mendeteksi kertas &amp; garis...</span>
@@ -811,7 +848,20 @@
             <p id="dl-prog-msg" class="dl-prog-msg">Menghubungi server...</p>
           </div>
         </div>
-        <span id="dl-prog-pct" class="dl-prog-pct">0%</span>
+        <div class="dl-prog-head-actions">
+          <span id="dl-prog-pct" class="dl-prog-pct">0%</span>
+          <button
+            type="button"
+            id="btn-cancel-dl-progress"
+            class="dl-prog-cancel"
+            title="Batalkan proses unduhan"
+            aria-label="Batalkan proses unduhan"
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3.5 3.5L12.5 12.5M12.5 3.5L3.5 12.5" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
       </div>
 
       <div class="dl-prog-track" id="dl-prog-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -1050,10 +1100,10 @@
 
   <!-- Modal Error / Peringatan Umum -->
   <div id="alert-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="alert-modal-title">
-    <div class="modal-card modal-card-alert">
+    <div id="alert-modal-card" class="modal-card modal-card-alert">
       <div class="modal-header">
         <div>
-          <span class="modal-kicker">PERINGATAN</span>
+          <span id="alert-modal-kicker" class="modal-kicker">PERINGATAN</span>
           <h2 id="alert-modal-title">Terjadi Kesalahan</h2>
         </div>
         <button type="button" id="btn-close-alert" class="modal-close" aria-label="Tutup peringatan">
@@ -1073,10 +1123,11 @@
         </div>
         <div class="not-paper-copy">
           <p id="alert-modal-desc" class="not-paper-desc"></p>
+          <ul id="alert-modal-busy-list" class="alert-busy-list hidden"></ul>
         </div>
       </div>
-      <div class="modal-footer">
-        <span></span>
+      <div id="alert-modal-footer" class="modal-footer">
+        <span class="modal-footer-spacer"></span>
         <button type="button" id="btn-ok-alert" class="btn-primary modal-cta">Oke, Mengerti</button>
       </div>
     </div>
