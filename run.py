@@ -6,6 +6,7 @@ Jalankan dari root project: python run.py
 Opsi opsional: python run.py --port 8080 --host 0.0.0.0
 """
 import argparse
+import importlib.util
 import json
 import os
 import socket
@@ -16,6 +17,47 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
+
+
+_REQUIRED_MODULES = (
+    ("uvicorn", "uvicorn"),
+    ("fastapi", "fastapi"),
+    ("multipart", "python-multipart"),
+    ("cv2", "opencv-python"),
+    ("numpy", "numpy"),
+    ("onnxruntime", "onnxruntime"),
+    ("docuwarp", "docuwarp"),
+)
+
+
+def _preflight_dependencies(env: dict, root_dir: Path) -> None:
+    """
+    Validasi dependensi inti sebelum menyalakan uvicorn agar error lingkungan
+    langsung tertangkap rapi, termasuk kasus folder 'pil' huruf kecil di Windows.
+    """
+    missing: list[str] = []
+    if importlib.util.find_spec("PIL") is None:
+        if importlib.util.find_spec("pil") is not None:
+            env["PYTHONCASEOK"] = "1"
+        else:
+            missing.append("Pillow")
+
+    for mod_name, pkg_name in _REQUIRED_MODULES:
+        if importlib.util.find_spec(mod_name) is None:
+            missing.append(pkg_name)
+
+    if missing:
+        req_path = root_dir / "requirements.txt"
+        print("=" * 58)
+        print("  ⚠️  Dependensi Python belum lengkap!")
+        print("=" * 58)
+        print(f"  Python aktif : {sys.executable}")
+        print(f"  Paket kurang : {', '.join(missing)}")
+        print()
+        print("  Jalankan perintah berikut untuk memperbaikinya:")
+        print(f'  "{sys.executable}" -m pip install -r "{req_path}"')
+        print("=" * 58)
+        sys.exit(1)
 
 
 def _is_port_open(host: str, port: int) -> bool:
@@ -101,6 +143,9 @@ def main():
     args = parser.parse_args()
 
     root_dir = Path(__file__).parent
+    env = os.environ.copy()
+    _preflight_dependencies(env, root_dir)
+
     backend_dir = root_dir / "backend"
     fonts_dir = root_dir / "fonts"
     output_dir = root_dir / "output"
@@ -128,7 +173,6 @@ def main():
     print("  Menyalakan server... (tekan CTRL + C kapan saja untuk keluar)")
     print()
 
-    env = os.environ.copy()
     env["HW_DISPLAY_URL"] = display_url
     env["HW_PORT"] = str(port)
     env["HW_HOST"] = args.host

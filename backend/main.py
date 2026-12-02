@@ -14,6 +14,7 @@ Endpoints:
 """
 
 import asyncio
+import importlib
 import json
 import logging
 import os
@@ -21,6 +22,17 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+
+# Jika folder Pillow di site-packages Windows tersimpan huruf kecil ('pil'),
+# daftarkan alias ke 'PIL' agar reloader/worker uvicorn tetap berjalan normal.
+if "PIL" not in sys.modules:
+    try:
+        import PIL  # noqa: F401
+    except ModuleNotFoundError:
+        try:
+            sys.modules["PIL"] = importlib.import_module("pil")
+        except ModuleNotFoundError:
+            pass
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
