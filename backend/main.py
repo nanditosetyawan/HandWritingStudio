@@ -95,12 +95,8 @@ async def _read_bounded_upload(upload: UploadFile, max_bytes: int = MAX_UPLOAD_B
 
 
 def _validate_text_length(text: str, page_num: Optional[int] = None) -> None:
-    if len(text or "") > pipeline.MAX_TEXT_CHARS:
-        prefix = f"Teks halaman ke-{page_num}" if page_num is not None else "Teks"
-        raise HTTPException(
-            400,
-            f"{prefix} melebihi batas maksimal {pipeline.MAX_TEXT_CHARS} karakter.",
-        )
+    """Tidak ada batas panjang karakter; seluruh teks diterima dan dialirkan per halaman."""
+    return None
 
 
 def _parse_bool_flag(raw_val, default: bool = False) -> bool:
@@ -237,6 +233,7 @@ async def render_live_endpoint(
     table_border: str = Form("grid"),
     next_text: str = Form(""),
     next_joiner: str = Form(" "),
+    cont_indent: float = Form(0.0),
 ):
     """Render live cepat saat user mengetik (tanpa re-upload / tulis disk)."""
     if ink_weight not in ("thin", "normal", "bold"):
@@ -246,9 +243,8 @@ async def render_live_endpoint(
     if table_border not in pipeline.VALID_TABLE_BORDERS:
         raise HTTPException(400, "table_border harus 'grid', 'minimal', atau 'none'.")
     _validate_text_length(text)
-    if next_text and len(next_text) > pipeline.MAX_TEXT_CHARS:
-        next_text = next_text[: pipeline.MAX_TEXT_CHARS]
     eff_joiner = "\n" if next_joiner == "\n" else " "
+    eff_cont_indent = pipeline._safe_unit(cont_indent, 0.0, 6.0, 0.0)
     try:
         pipeline._hex_to_rgb(ink_color)
     except Exception:
@@ -281,6 +277,7 @@ async def render_live_endpoint(
             table_border=table_border,
             next_text=next_text,
             next_joiner=eff_joiner,
+            cont_indent=eff_cont_indent,
         )
         return JSONResponse(content=result)
     except NotAPaperError as e:
@@ -345,6 +342,7 @@ async def _prepare_single_kwargs(
     watermark: str,
     crop_paper: str = "true",
     table_border: str = "grid",
+    cont_indent: float = 0.0,
 ) -> dict:
     watermark_on = _parse_bool_flag(watermark, False)
     crop_on = _parse_bool_flag(crop_paper, True)
@@ -403,6 +401,7 @@ async def _prepare_single_kwargs(
         "watermark": watermark_on,
         "crop_paper": crop_on,
         "table_border": table_border,
+        "cont_indent": pipeline._safe_unit(cont_indent, 0.0, 6.0, 0.0),
     }
 
 
@@ -600,6 +599,7 @@ async def render_handwriting(
     watermark: str = Form("false"),
     crop_paper: str = Form("true"),
     table_border: str = Form("grid"),
+    cont_indent: float = Form(0.0),
 ):
     """Export full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
     kwargs = await _prepare_single_kwargs(
@@ -624,6 +624,7 @@ async def render_handwriting(
         watermark=watermark,
         crop_paper=crop_paper,
         table_border=table_border,
+        cont_indent=cont_indent,
     )
 
     try:
@@ -667,6 +668,7 @@ async def render_handwriting_stream(
     watermark: str = Form("false"),
     crop_paper: str = Form("true"),
     table_border: str = Form("grid"),
+    cont_indent: float = Form(0.0),
 ):
     """Export tunggal dengan stream progres NDJSON realtime."""
     kwargs = await _prepare_single_kwargs(
@@ -691,6 +693,7 @@ async def render_handwriting_stream(
         watermark=watermark,
         crop_paper=crop_paper,
         table_border=table_border,
+        cont_indent=cont_indent,
     )
     return _stream_ndjson_export(
         lambda cb: _format_single_result(pipeline.run(progress_cb=cb, **kwargs)),

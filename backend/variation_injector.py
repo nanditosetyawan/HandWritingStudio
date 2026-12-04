@@ -339,6 +339,11 @@ class VariationInjector:
         """Offset horizontal acak tiap awal baris agar rata kiri terasa alami."""
         return float(self.rng.uniform(2.0, 2.0 + self.session.margin_wobble_px))
 
+    def indent_jitter_x(self) -> float:
+        """Mikro-jitter horizontal halus (+/- 1..3 px skala chaos) agar indentasi tetap organik."""
+        amp = 1.0 + 2.0 * self.chaos
+        return float(self.rng.uniform(-amp, amp))
+
     def line_tilt_offset(self, rel_x: float) -> float:
         """Kemiringan halus baris tulisan berdasarkan kepribadian seed."""
         return float(rel_x * self.session.line_tilt_rad)

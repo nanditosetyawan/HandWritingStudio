@@ -1,5 +1,4 @@
 const MAX_PAGES = 25;
-const MAX_TEXT_CHARS = 15000;
 let pageUidSeq = 0;
 
 function defaultFilterState() {
@@ -39,6 +38,7 @@ function createBlankPage(defaultStyleName = "casual", sharedFilter = null) {
     queuedOverflowText: "",
     flowFromPrev: false,
     flowJoiner: " ",
+    contIndent: 0,
     autoOverflow: false,
     paperSync: "unchecked",
     styleSync: "unchecked",
@@ -47,6 +47,7 @@ function createBlankPage(defaultStyleName = "casual", sharedFilter = null) {
     _pendingFittedText: null,
     _pendingOverflowTail: "",
     _pendingOverflowJoiner: " ",
+    _pendingOverflowContIndent: 0,
     styleName: defaultStyleName,
     inkWeight: "normal",
     inkColor: "#141450",
@@ -2264,15 +2265,18 @@ function promoteOverflowIntoUploadedPage(targetPage) {
       const tail = prevPage._pendingOverflowTail;
       const fitted = prevPage._pendingFittedText !== null ? prevPage._pendingFittedText : prevPage.text;
       const joiner = prevPage._pendingOverflowJoiner || " ";
+      const overflowCont = joiner === " " ? Math.max(0, Number(prevPage._pendingOverflowContIndent || 0)) : 0;
 
       prevPage.text = fitted;
       prevPage._pendingFittedText = null;
       prevPage._pendingOverflowTail = "";
+      prevPage._pendingOverflowContIndent = 0;
       prevPage._renderGen++;
 
       targetPage.queuedOverflowText = "";
       targetPage.flowFromPrev = true;
       targetPage.flowJoiner = joiner;
+      targetPage.contIndent = overflowCont;
       targetPage.text = targetPage.text.trim()
         ? joinAdjacentTextJS(tail, targetPage.text, joiner)
         : tail;
@@ -2325,7 +2329,7 @@ function applyTextPreserveCaret(page, nextText) {
     caretE = activeInput.selectionEnd;
   }
 
-  page.text = String(nextText || "").slice(0, MAX_TEXT_CHARS);
+  page.text = String(nextText || "");
   page._renderGen++;
 
   if (isActive) {
@@ -2348,6 +2352,12 @@ function applyTextPreserveCaret(page, nextText) {
   }
 }
 
+function hasPrintableHandwritingText(rawText) {
+  const s = String(rawText || "").replace(/\r\n?/g, "\n");
+  if (!s.trim()) return false;
+  return s.split("\n").some((ln) => parseLineIndentPrefix(ln).rest.trim().length > 0);
+}
+
 function handleRenderLiveFlowResult(latest, reqText, reqGen, data) {
   if (!latest || latest.text !== reqText || latest._renderGen !== reqGen) return;
 
@@ -2356,9 +2366,10 @@ function handleRenderLiveFlowResult(latest, reqText, reqGen, data) {
 
   const overflowTxt = String(data.overflow_text || "");
   const overflowJoiner = data.overflow_joiner === "\n" ? "\n" : " ";
+  const overflowContIndent = overflowJoiner === " " ? Math.max(0, Number(data.overflow_cont_indent || 0)) : 0;
   const fittedTxt = String(data.fitted_text ?? reqText);
 
-  if (overflowTxt.trim()) {
+  if (hasPrintableHandwritingText(overflowTxt)) {
     let nextPage = state.pages[idx + 1];
     const canReuseNext =
       nextPage &&
@@ -2390,8 +2401,10 @@ function handleRenderLiveFlowResult(latest, reqText, reqGen, data) {
       latest._pendingFittedText = fittedTxt;
       latest._pendingOverflowTail = overflowTxt;
       latest._pendingOverflowJoiner = overflowJoiner;
+      latest._pendingOverflowContIndent = overflowContIndent;
       nextPage.flowFromPrev = true;
       nextPage.flowJoiner = overflowJoiner;
+      nextPage.contIndent = overflowContIndent;
       nextPage.queuedOverflowText = overflowTxt;
       renderPreviewStack();
       renderMoreGrid();
@@ -2402,6 +2415,7 @@ function handleRenderLiveFlowResult(latest, reqText, reqGen, data) {
     // Halaman berikutnya SUDAH punya kertas -> pindahkan sisa kata keluar dari halaman ini
     latest._pendingFittedText = null;
     latest._pendingOverflowTail = "";
+    latest._pendingOverflowContIndent = 0;
     applyTextPreserveCaret(latest, fittedTxt);
 
     const existingNextText = String(nextPage.text || "").trim();
@@ -2411,6 +2425,7 @@ function handleRenderLiveFlowResult(latest, reqText, reqGen, data) {
     nextPage.queuedOverflowText = "";
     nextPage.flowFromPrev = true;
     nextPage.flowJoiner = overflowJoiner;
+    nextPage.contIndent = overflowContIndent;
     applyTextPreserveCaret(nextPage, combinedNext);
 
     renderPreviewStack();
@@ -2428,13 +2443,16 @@ function handleRenderLiveFlowResult(latest, reqText, reqGen, data) {
   // Tidak overflow di halaman ini
   latest._pendingFittedText = null;
   latest._pendingOverflowTail = "";
+  latest._pendingOverflowContIndent = 0;
 
   const nextPage = state.pages[idx + 1];
   if (data.pulled_remaining_next !== null && data.pulled_remaining_next !== undefined) {
     applyTextPreserveCaret(latest, fittedTxt);
     if (nextPage && nextPage.flowFromPrev) {
       const rem = String(data.pulled_remaining_next || "");
+      const pulledCont = overflowJoiner === " " ? Math.max(0, Number(data.pulled_remaining_cont_indent ?? 0)) : 0;
       nextPage.flowJoiner = overflowJoiner;
+      nextPage.contIndent = pulledCont;
       if (nextPage.file) {
         applyTextPreserveCaret(nextPage, rem);
         if (nextPage.paperId) {
@@ -2442,7 +2460,7 @@ function handleRenderLiveFlowResult(latest, reqText, reqGen, data) {
         }
       } else {
         nextPage.queuedOverflowText = rem;
-        if (!rem.trim() && nextPage.autoOverflow && !nextPage.text.trim()) {
+        if (!hasPrintableHandwritingText(rem) && nextPage.autoOverflow && !hasPrintableHandwritingText(nextPage.text)) {
           deletePage(nextPage.id);
           return;
         }
@@ -2455,10 +2473,13 @@ function handleRenderLiveFlowResult(latest, reqText, reqGen, data) {
     return;
   }
 
-  // User menghapus teks sebelum placeholder kosong -> bersihkan placeholder jika sudah muat 100%
+  // User menghapus teks sebelum placeholder kosong -> bersihkan metadata sambungan & placeholder
+  if (nextPage) {
+    nextPage.contIndent = 0;
+  }
   if (nextPage && !nextPage.file && nextPage.flowFromPrev) {
     nextPage.queuedOverflowText = "";
-    if (nextPage.autoOverflow && !nextPage.text.trim()) {
+    if (nextPage.autoOverflow && !hasPrintableHandwritingText(nextPage.text)) {
       deletePage(nextPage.id);
     } else {
       renderPreviewStack();
@@ -2680,6 +2701,9 @@ async function flushLiveRenderForPage(pageId) {
         if (sendNextText) {
           fd.append("next_text", sendNextText);
           fd.append("next_joiner", sendJoiner);
+        }
+        if (cur.flowFromPrev && Number(cur.contIndent || 0) > 0) {
+          fd.append("cont_indent", String(cur.contIndent));
         }
 
         const res = await fetch("/api/render-live", {
@@ -3231,6 +3255,9 @@ async function downloadAsImage() {
         fd.append("formats", selected.join(","));
         fd.append("seed", getEffectiveSeedForPage(p));
         fd.append("watermark", wmEnabled ? "true" : "false");
+        if (p.flowFromPrev && Number(p.contIndent || 0) > 0) {
+          fd.append("cont_indent", String(p.contIndent));
+        }
         return fd;
       };
 
@@ -3286,6 +3313,7 @@ async function downloadAsImage() {
             crop_paper: p.cropMode !== "original",
             start_line: clampStartLine(p.startLine, p),
             seed: getEffectiveSeedForPage(p),
+            cont_indent: p.flowFromPrev && Number(p.contIndent || 0) > 0 ? p.contIndent : 0,
             paper_filter: p.filter.paperFilter,
             filter_opacity: p.filter.opacity,
             filter_contrast: p.filter.contrast,
@@ -3678,6 +3706,759 @@ function resetClearConfirm() {
   }
 }
 
+function initStructuredRichEditor(el, source) {
+  if (!el || el._hwRichReady) return;
+  el._hwRichReady = true;
+
+  let cachedVal = "";
+  let lastSelStart = 0;
+  let lastSelEnd = 0;
+  let isComposing = false;
+  let internalSyncing = false;
+
+  const extractLineTextWithoutTags = (lineEl) => {
+    let txt = "";
+    const walk = (n) => {
+      if (!n) return;
+      if (n.nodeType === Node.TEXT_NODE) {
+        txt += n.nodeValue || "";
+        return;
+      }
+      if (n.nodeType !== Node.ELEMENT_NODE) return;
+      if (n.classList && n.classList.contains("hw-indent-tag")) return;
+      if (n.tagName === "BR") return;
+      Array.from(n.childNodes).forEach(walk);
+    };
+    Array.from(lineEl.childNodes).forEach(walk);
+    return txt;
+  };
+
+  const serializeDom = () => {
+    const out = [];
+    const children = Array.from(el.childNodes);
+    if (children.length === 0) return "";
+
+    children.forEach((node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const parts = String(node.nodeValue || "").split("\n");
+        out.push(...parts);
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      if (node.tagName === "BR") {
+        out.push("");
+        return;
+      }
+      const tagChild = Array.from(node.children || []).find(
+        (c) => c.classList && c.classList.contains("hw-indent-tag")
+      );
+      const lvl = tagChild
+        ? Math.min(MAX_INDENT_LEVEL, Math.max(0, parseInt(tagChild.dataset.level || "0", 10) || 0))
+        : 0;
+      const prefix = lvl > 0 ? `[indent ${lvl}] ` : "";
+      const body = extractLineTextWithoutTags(node).replace(/\r\n?/g, "\n");
+      if (body.includes("\n")) {
+        const subLines = body.split("\n");
+        subLines.forEach((sl, idx) => {
+          out.push((idx === 0 ? prefix : "") + sl);
+        });
+      } else {
+        out.push(prefix + body);
+      }
+    });
+
+    return out.join("\n");
+  };
+
+  const buildLineEl = (rawLine) => {
+    const div = document.createElement("div");
+    div.className = "hw-ed-line";
+    const line = String(rawLine || "");
+    const mTag = line.match(INDENT_TAG_JS_RE);
+    if (mTag) {
+      const lvl = Math.min(MAX_INDENT_LEVEL, Math.max(0, parseInt(mTag[1], 10) || 0));
+      const rest = line.slice(mTag[0].length);
+      if (lvl > 0) {
+        div.dataset.indent = String(lvl);
+        const chip = document.createElement("span");
+        chip.className = "hw-indent-tag";
+        chip.contentEditable = "false";
+        chip.dataset.level = String(lvl);
+        chip.textContent = `[indent ${lvl}]`;
+        div.appendChild(chip);
+        if (rest.length > 0) {
+          div.appendChild(document.createTextNode(rest));
+        } else {
+          div.appendChild(document.createElement("br"));
+        }
+        return div;
+      }
+    }
+    div.dataset.indent = "0";
+    if (line.length > 0) {
+      div.appendChild(document.createTextNode(line));
+    } else {
+      div.appendChild(document.createElement("br"));
+    }
+    return div;
+  };
+
+  const renderLinesToDom = (val) => {
+    const norm = String(val || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    cachedVal = norm;
+    el.dataset.empty = norm.length === 0 ? "true" : "false";
+    const frag = document.createDocumentFragment();
+    const lines = norm.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      frag.appendChild(buildLineEl(lines[i]));
+    }
+    internalSyncing = true;
+    el.replaceChildren(frag);
+    internalSyncing = false;
+  };
+
+  const isDomClean = () => {
+    const kids = Array.from(el.childNodes);
+    if (kids.length === 0) return false;
+    for (const node of kids) {
+      if (node.nodeType !== Node.ELEMENT_NODE || !node.classList.contains("hw-ed-line")) {
+        return false;
+      }
+      const lvlAttr = parseInt(node.dataset.indent || "0", 10) || 0;
+      const tagChild = Array.from(node.children || []).find(
+        (c) => c.classList && c.classList.contains("hw-indent-tag")
+      );
+      if (lvlAttr > 0 && !tagChild) return false;
+      if (lvlAttr === 0 && tagChild) return false;
+      const bodyNodes = Array.from(node.childNodes).filter((c) => c !== tagChild);
+      for (const bn of bodyNodes) {
+        if (bn.nodeType === Node.ELEMENT_NODE && bn.tagName !== "BR") return false;
+      }
+      const bodyTxt = extractLineTextWithoutTags(node);
+      if (/^[ \t]*\[indent[ \t]+\d+\][ \t]+/i.test(bodyTxt)) return false;
+    }
+    return true;
+  };
+
+  const collectDomLineInfos = () => {
+    const infos = [];
+    let offset = 0;
+    const kids = Array.from(el.children);
+    kids.forEach((lineEl, idx) => {
+      const tagEl =
+        Array.from(lineEl.children || []).find(
+          (c) => c.classList && c.classList.contains("hw-indent-tag")
+        ) || null;
+      const lvl = tagEl
+        ? Math.min(MAX_INDENT_LEVEL, Math.max(0, parseInt(tagEl.dataset.level || "0", 10) || 0))
+        : 0;
+      const prefixLen = lvl > 0 ? `[indent ${lvl}] `.length : 0;
+      const bodyNodes = [];
+      const collectText = (n) => {
+        if (!n) return;
+        if (n.nodeType === Node.TEXT_NODE) {
+          bodyNodes.push(n);
+          return;
+        }
+        if (n.nodeType === Node.ELEMENT_NODE && n !== tagEl && n.tagName !== "BR") {
+          Array.from(n.childNodes).forEach(collectText);
+        }
+      };
+      Array.from(lineEl.childNodes).forEach(collectText);
+      const bodyLen = bodyNodes.reduce((acc, t) => acc + t.nodeValue.length, 0);
+      const lineStart = offset;
+      const bodyStart = lineStart + prefixLen;
+      const lineEnd = bodyStart + bodyLen;
+      infos.push({ idx, lineEl, tagEl, prefixLen, lineStart, bodyStart, lineEnd, bodyNodes, bodyLen });
+      offset = lineEnd + 1;
+    });
+    return infos;
+  };
+
+  const domPointToLogical = (container, domOffset, infos, clampToBodyIfInsideTag) => {
+    if (!infos.length) return 0;
+    if (container === el) {
+      if (domOffset >= infos.length) return infos[infos.length - 1].lineEnd;
+      const targetInfo = infos[Math.max(0, domOffset)];
+      return clampToBodyIfInsideTag ? targetInfo.bodyStart : targetInfo.lineStart;
+    }
+
+    const lineEl =
+      container.nodeType === Node.ELEMENT_NODE && container.classList.contains("hw-ed-line")
+        ? container
+        : container.parentElement?.closest?.(".hw-ed-line");
+    if (!lineEl) {
+      const endInfo = infos[infos.length - 1];
+      return endInfo ? endInfo.lineEnd : 0;
+    }
+    const info = infos.find((it) => it.lineEl === lineEl);
+    if (!info) return 0;
+
+    if (info.tagEl && (container === info.tagEl || info.tagEl.contains(container))) {
+      return clampToBodyIfInsideTag ? info.bodyStart : info.lineStart;
+    }
+
+    if (container === info.lineEl) {
+      const kids = Array.from(info.lineEl.childNodes);
+      const tagIdx = info.tagEl ? kids.indexOf(info.tagEl) : -1;
+      if (tagIdx !== -1 && domOffset <= tagIdx) {
+        return clampToBodyIfInsideTag ? info.bodyStart : info.lineStart;
+      }
+      let bodySum = 0;
+      for (let i = 0; i < Math.min(domOffset, kids.length); i++) {
+        const ch = kids[i];
+        if (ch === info.tagEl) continue;
+        if (ch.nodeType === Node.TEXT_NODE) bodySum += ch.nodeValue.length;
+        else if (ch.nodeType === Node.ELEMENT_NODE && ch.tagName !== "BR") {
+          bodySum += (ch.textContent || "").length;
+        }
+      }
+      return info.bodyStart + bodySum;
+    }
+
+    let beforeLen = 0;
+    for (const tn of info.bodyNodes) {
+      if (tn === container) {
+        return info.bodyStart + beforeLen + Math.min(domOffset, tn.nodeValue.length);
+      }
+      beforeLen += tn.nodeValue.length;
+    }
+    return info.bodyStart + Math.min(beforeLen, info.bodyLen);
+  };
+
+  const logicalToDomPoint = (logicalPos, infos) => {
+    if (!infos.length) return { node: el, offset: 0 };
+    const totalLen = infos[infos.length - 1].lineEnd;
+    const target = Math.max(0, Math.min(totalLen, logicalPos));
+    let info = infos[infos.length - 1];
+    for (let i = 0; i < infos.length; i++) {
+      if (target <= infos[i].lineEnd) {
+        info = infos[i];
+        break;
+      }
+    }
+    if (target <= info.bodyStart) {
+      if (info.bodyNodes.length > 0) return { node: info.bodyNodes[0], offset: 0 };
+      if (info.tagEl) return { node: info.lineEl, offset: 1 };
+      return { node: info.lineEl, offset: 0 };
+    }
+    let rem = target - info.bodyStart;
+    for (const tn of info.bodyNodes) {
+      const len = tn.nodeValue.length;
+      if (rem <= len) return { node: tn, offset: rem };
+      rem -= len;
+    }
+    const lastTn = info.bodyNodes[info.bodyNodes.length - 1];
+    if (lastTn) return { node: lastTn, offset: lastTn.nodeValue.length };
+    return { node: info.lineEl, offset: info.tagEl ? 1 : 0 };
+  };
+
+  const syncCachedSelection = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) return;
+    if (!isDomClean()) return;
+    const infos = collectDomLineInfos();
+    const isColl = range.collapsed;
+    const s = domPointToLogical(range.startContainer, range.startOffset, infos, isColl);
+    const e = isColl ? s : domPointToLogical(range.endContainer, range.endOffset, infos, false);
+    lastSelStart = Math.min(s, e);
+    lastSelEnd = Math.max(s, e);
+  };
+
+  const ensureCaretVisible = (range) => {
+    try {
+      const elRect = el.getBoundingClientRect();
+      if (!elRect || elRect.height <= 0) return;
+      let caretRect = range.getBoundingClientRect();
+      if (!caretRect || (caretRect.top === 0 && caretRect.bottom === 0)) {
+        const lineEl =
+          range.startContainer.nodeType === Node.ELEMENT_NODE
+            ? range.startContainer.closest?.(".hw-ed-line") || range.startContainer
+            : range.startContainer.parentElement?.closest?.(".hw-ed-line");
+        if (lineEl) caretRect = lineEl.getBoundingClientRect();
+      }
+      if (!caretRect || caretRect.height === 0) return;
+      if (caretRect.bottom > elRect.bottom - 10) {
+        el.scrollTop += caretRect.bottom - (elRect.bottom - 14);
+      } else if (caretRect.top < elRect.top + 10) {
+        el.scrollTop -= (elRect.top + 14) - caretRect.top;
+      }
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const setDomSelection = (startPos, endPos) => {
+    const clampedS = Math.max(0, Math.min(cachedVal.length, startPos));
+    const clampedE = Math.max(clampedS, Math.min(cachedVal.length, endPos ?? clampedS));
+    lastSelStart = clampedS;
+    lastSelEnd = clampedE;
+    if (document.activeElement !== el) return;
+    const sel = window.getSelection();
+    if (!sel) return;
+    const infos = collectDomLineInfos();
+    const pS = logicalToDomPoint(clampedS, infos);
+    const pE = clampedS === clampedE ? pS : logicalToDomPoint(clampedE, infos);
+    const range = document.createRange();
+    range.setStart(pS.node, pS.offset);
+    range.setEnd(pE.node, pE.offset);
+    internalSyncing = true;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    internalSyncing = false;
+    ensureCaretVisible(range);
+  };
+
+  Object.defineProperty(el, "value", {
+    configurable: true,
+    get() {
+      if (!isDomClean()) {
+        cachedVal = serializeDom();
+      } else {
+        cachedVal = serializeDom();
+      }
+      return cachedVal;
+    },
+    set(nextVal) {
+      const str = String(nextVal ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+      if (str === cachedVal && isDomClean()) {
+        el.dataset.empty = str.length === 0 ? "true" : "false";
+        return;
+      }
+      renderLinesToDom(str);
+      lastSelStart = Math.min(lastSelStart, str.length);
+      lastSelEnd = Math.min(lastSelEnd, str.length);
+    },
+  });
+
+  Object.defineProperty(el, "selectionStart", {
+    configurable: true,
+    get() {
+      syncCachedSelection();
+      return lastSelStart;
+    },
+    set(v) {
+      setDomSelection(Number(v) || 0, lastSelEnd);
+    },
+  });
+
+  Object.defineProperty(el, "selectionEnd", {
+    configurable: true,
+    get() {
+      syncCachedSelection();
+      return lastSelEnd;
+    },
+    set(v) {
+      setDomSelection(lastSelStart, Number(v) || 0);
+    },
+  });
+
+  el.setSelectionRange = (start, end) => {
+    setDomSelection(Number(start) || 0, end !== undefined ? Number(end) : Number(start) || 0);
+  };
+
+  el.addEventListener("compositionstart", () => {
+    isComposing = true;
+  });
+  el.addEventListener("compositionend", () => {
+    isComposing = false;
+    const val = serializeDom();
+    cachedVal = val;
+    el.dataset.empty = val.length === 0 ? "true" : "false";
+    if (!isDomClean()) {
+      syncCachedSelection();
+      renderLinesToDom(val);
+      setDomSelection(lastSelStart, lastSelEnd);
+    }
+    syncAllTouchIndentBars();
+  });
+
+  const computeDirtySelectionOffset = (container, domOffset, maxLen) => {
+    const range = document.createRange();
+    try {
+      range.setStart(el, 0);
+      range.setEnd(container, domOffset);
+    } catch {
+      return maxLen;
+    }
+    const frag = range.cloneContents();
+    let acc = 0;
+    Array.from(frag.childNodes).forEach((n, idx) => {
+      if (n.nodeType === Node.TEXT_NODE) {
+        acc += (n.nodeValue || "").length;
+      } else if (n.nodeType === Node.ELEMENT_NODE) {
+        if (idx > 0) acc += 1;
+        if (n.tagName !== "BR") {
+          const tagChild = n.classList?.contains("hw-indent-tag")
+            ? n
+            : n.querySelector?.(".hw-indent-tag");
+          if (tagChild) {
+            const lvl = Math.min(MAX_INDENT_LEVEL, Math.max(0, parseInt(tagChild.dataset.level || "0", 10) || 0));
+            if (lvl > 0) acc += `[indent ${lvl}] `.length;
+          }
+          acc += extractLineTextWithoutTags(n).length;
+        }
+      }
+    });
+    return Math.min(maxLen, acc);
+  };
+
+  // Normalisasi DOM kotor akibat pengetikan manual `[indent N] `, `.fill()` eksternal, atau hapus karakter
+  el.addEventListener("input", () => {
+    if (internalSyncing || isComposing) return;
+    const cleanBefore = isDomClean();
+    const sel = window.getSelection();
+    let caretAfter = lastSelStart;
+    if (cleanBefore && sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+      const infos = collectDomLineInfos();
+      caretAfter = domPointToLogical(sel.anchorNode, sel.anchorOffset, infos, true);
+    }
+    const val = serializeDom();
+    if (!cleanBefore) {
+      caretAfter =
+        sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)
+          ? computeDirtySelectionOffset(sel.anchorNode, sel.anchorOffset, val.length)
+          : val.length;
+      renderLinesToDom(val);
+      setDomSelection(caretAfter, caretAfter);
+    } else {
+      Array.from(el.children).forEach((lineEl) => {
+        if (!extractLineTextWithoutTags(lineEl).length && !lineEl.querySelector("br")) {
+          lineEl.appendChild(document.createElement("br"));
+        }
+      });
+      cachedVal = val;
+      el.dataset.empty = val.length === 0 ? "true" : "false";
+      lastSelStart = caretAfter;
+      lastSelEnd = caretAfter;
+    }
+  }, true);
+
+  el.addEventListener("copy", (e) => {
+    const s = el.selectionStart;
+    const end = el.selectionEnd;
+    if (s === end) return;
+    const selected = el.value.slice(s, end);
+    if (e.clipboardData) {
+      e.preventDefault();
+      e.clipboardData.setData("text/plain", selected);
+    }
+  });
+
+  el.addEventListener("cut", (e) => {
+    const s = el.selectionStart;
+    const end = el.selectionEnd;
+    if (s === end) return;
+    const cur = el.value;
+    const selected = cur.slice(s, end);
+    if (e.clipboardData) {
+      e.preventDefault();
+      e.clipboardData.setData("text/plain", selected);
+      const nextVal = cur.slice(0, s) + cur.slice(end);
+      el.value = nextVal;
+      el.setSelectionRange(s, s);
+      if (source === "popup") resetClearConfirm();
+      handleTextChange(nextVal, source);
+    }
+  });
+
+  document.addEventListener("selectionchange", () => {
+    if (internalSyncing || isComposing || document.activeElement !== el) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) return;
+    if (!isDomClean()) return;
+    const infos = collectDomLineInfos();
+    if (range.collapsed) {
+      const rawPos = domPointToLogical(range.startContainer, range.startOffset, infos, false);
+      const clampedPos = domPointToLogical(range.startContainer, range.startOffset, infos, true);
+      if (clampedPos !== rawPos) {
+        setDomSelection(clampedPos, clampedPos);
+      } else {
+        lastSelStart = clampedPos;
+        lastSelEnd = clampedPos;
+      }
+    } else {
+      syncCachedSelection();
+    }
+    syncAllTouchIndentBars();
+  });
+
+  renderLinesToDom("");
+}
+
+const SPACES_PER_LEVEL = 2;
+const MAX_INDENT_LEVEL = 5;
+const INDENT_TAG_JS_RE = /^[ \t]*\[indent[ \t]+(\d+)\][ \t]*/i;
+const INDENT_LIST_MARKER_JS_RE =
+  /^(?:\d{1,2}(?:\.\d{1,2})+[.)]|\d{1,3}[.)]|\((?:\d{1,3}|(?=[ivxIVX])(?:x{0,3}(?:ix|iv|v?i{0,3})|X{0,3}(?:IX|IV|V?I{0,3}))|[a-zA-Z])\)|(?=[ivx])(?:x{0,3}(?:ix|iv|v?i{0,3}))[.)]|(?=[IVX])(?:X{0,3}(?:IX|IV|V?I{0,3}))[.)]|[a-zA-Z][.)]|(?:->|=>|[-–—•◦▪▫*+→➤]))[ ]+\S/;
+
+function parseLineIndentPrefix(lineText) {
+  const line = String(lineText || "");
+  const mTag = line.match(INDENT_TAG_JS_RE);
+  if (mTag) {
+    const lvl = Math.min(MAX_INDENT_LEVEL, Math.max(0, parseInt(mTag[1], 10) || 0));
+    return {
+      rawPrefixLen: mTag[0].length,
+      level: lvl,
+      rest: line.slice(mTag[0].length),
+      hasPrefix: true,
+    };
+  }
+  const mLead = line.match(/^([ \t]*)/);
+  const rawLead = mLead ? mLead[1] : "";
+  const normLen = rawLead.replace(/\t/g, "  ").length;
+  const lvl = Math.min(MAX_INDENT_LEVEL, Math.floor(normLen / SPACES_PER_LEVEL));
+  return {
+    rawPrefixLen: rawLead.length,
+    level: lvl,
+    rest: line.slice(rawLead.length),
+    hasPrefix: rawLead.length > 0,
+  };
+}
+
+function formatIndentPrefix(level) {
+  const clamped = Math.min(MAX_INDENT_LEVEL, Math.max(0, Math.round(level)));
+  return clamped > 0 ? `[indent ${clamped}] ` : "";
+}
+
+function getActiveLineIndentLevel(textareaEl) {
+  if (!textareaEl) return 0;
+  const val = String(textareaEl.value || "");
+  const pos = Number.isInteger(textareaEl.selectionStart) ? textareaEl.selectionStart : 0;
+  const lineStart = pos > 0 ? val.lastIndexOf("\n", pos - 1) + 1 : 0;
+  const rawNl = val.indexOf("\n", lineStart);
+  const lineEnd = rawNl === -1 ? val.length : rawNl;
+  return parseLineIndentPrefix(val.slice(lineStart, lineEnd)).level;
+}
+
+function syncTouchIndentBarFor(barEl, textareaEl) {
+  if (!barEl) return;
+  const lvl = getActiveLineIndentLevel(textareaEl);
+  const tag = barEl.querySelector("[data-indent-level-tag]");
+  if (tag) {
+    tag.textContent = `Lv ${lvl}`;
+    tag.classList.toggle("is-indented", lvl > 0);
+  }
+  const outBtn = barEl.querySelector('[data-indent-action="outdent"]');
+  const resetBtn = barEl.querySelector('[data-indent-action="reset"]');
+  const inBtn = barEl.querySelector('[data-indent-action="indent"]');
+  if (outBtn) outBtn.disabled = lvl <= 0;
+  if (resetBtn) resetBtn.disabled = lvl <= 0;
+  if (inBtn) inBtn.disabled = lvl >= MAX_INDENT_LEVEL;
+}
+
+function syncAllTouchIndentBars() {
+  syncTouchIndentBarFor(document.getElementById("indent-touch-bar-inline"), els.textInput);
+  syncTouchIndentBarFor(document.getElementById("indent-touch-bar-popup"), els.textEditorTextarea);
+}
+
+function applyTextareaIndentAction(textareaEl, source, action) {
+  if (!textareaEl) return;
+  const val = String(textareaEl.value || "");
+  const origStart = Number.isInteger(textareaEl.selectionStart) ? textareaEl.selectionStart : val.length;
+  const origEnd = Number.isInteger(textareaEl.selectionEnd) ? textareaEl.selectionEnd : origStart;
+
+  const blockStart = origStart > 0 ? val.lastIndexOf("\n", origStart - 1) + 1 : 0;
+  const effEnd = origEnd > origStart && val[origEnd - 1] === "\n" ? origEnd - 1 : origEnd;
+  const nextNl = val.indexOf("\n", effEnd);
+  const blockEnd = nextNl === -1 ? val.length : nextNl;
+
+  const blockText = val.slice(blockStart, blockEnd);
+  const lines = blockText.split("\n");
+  let curLineStart = blockStart;
+  let deltaBeforeStart = 0;
+  let totalDelta = 0;
+  const newLines = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const info = parseLineIndentPrefix(line);
+    let nextLevel = info.level;
+
+    if (action === "indent") {
+      nextLevel = Math.min(MAX_INDENT_LEVEL, info.level + 1);
+    } else if (action === "outdent") {
+      nextLevel = Math.max(0, info.level - 1);
+    } else if (action === "reset") {
+      nextLevel = 0;
+    }
+
+    const nextPrefix = formatIndentPrefix(nextLevel);
+    const lineDelta = nextPrefix.length - info.rawPrefixLen;
+    if (curLineStart <= origStart) {
+      const prefixEnd = curLineStart + info.rawPrefixLen;
+      if (origStart <= prefixEnd) {
+        deltaBeforeStart += (curLineStart + nextPrefix.length) - origStart;
+      } else {
+        deltaBeforeStart += lineDelta;
+      }
+    }
+    totalDelta += lineDelta;
+    newLines.push(nextPrefix + info.rest);
+    curLineStart += line.length + 1;
+  }
+
+  const replaced = newLines.join("\n");
+  const nextVal = val.slice(0, blockStart) + replaced + val.slice(blockEnd);
+  const nextStart = Math.max(blockStart, Math.min(nextVal.length, origStart + deltaBeforeStart));
+  const nextEnd = Math.max(nextStart, Math.min(nextVal.length, origEnd + totalDelta));
+
+  if (document.activeElement !== textareaEl) {
+    try {
+      textareaEl.focus({ preventScroll: true });
+    } catch {
+      textareaEl.focus();
+    }
+  }
+  textareaEl.value = nextVal;
+  try {
+    textareaEl.setSelectionRange(nextStart, nextEnd);
+  } catch {
+    /* ignore */
+  }
+  if (source === "popup") resetClearConfirm();
+  handleTextChange(nextVal, source);
+}
+
+function handleTextareaIndentKeydown(e, textareaEl, source) {
+  if (source === "popup" && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
+    e.preventDefault();
+    closeTextEditorModal();
+    return;
+  }
+
+  if (e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    e.preventDefault();
+    applyTextareaIndentAction(textareaEl, source, e.shiftKey ? "outdent" : "indent");
+    return;
+  }
+
+  const val = String(textareaEl.value || "");
+  const selStart = Number.isInteger(textareaEl.selectionStart) ? textareaEl.selectionStart : val.length;
+  const selEnd = Number.isInteger(textareaEl.selectionEnd) ? textareaEl.selectionEnd : selStart;
+  const lineStart = selStart > 0 ? val.lastIndexOf("\n", selStart - 1) + 1 : 0;
+  const rawNl = val.indexOf("\n", lineStart);
+  const lineEnd = rawNl === -1 ? val.length : rawNl;
+  const rawLine = val.slice(lineStart, lineEnd);
+  const info = parseLineIndentPrefix(rawLine);
+
+  const commitKeyEdit = (nextVal, nextStart, nextEnd = nextStart) => {
+    textareaEl.value = nextVal;
+    try {
+      textareaEl.setSelectionRange(nextStart, nextEnd);
+    } catch {
+      /* ignore */
+    }
+    if (source === "popup") resetClearConfirm();
+    handleTextChange(nextVal, source);
+  };
+
+  if (e.key === "Enter" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing) {
+    e.preventDefault();
+    if (!e.shiftKey) {
+      // Keluar cepat ke Level 0 saat tekan Enter pada baris yang hanya berisi tag/spasi indentasi:
+      // bersihkan tag/spasi baris tersebut dan beri 1 baris kosong sebelum paragraf normal baru.
+      if (selStart === selEnd && info.rest === "" && info.hasPrefix) {
+        const nextVal = val.slice(0, lineStart) + "\n" + val.slice(lineEnd);
+        commitKeyEdit(nextVal, Math.min(nextVal.length, lineStart + 1));
+        return;
+      }
+
+      if (selStart >= lineStart + info.rawPrefixLen && info.rest !== "") {
+        const hasMarker = INDENT_LIST_MARKER_JS_RE.test(info.rest);
+        // Hanya penanda di Lv 0 yang turun otomatis ke [indent 1]; baris di [indent 1..5] mempertahankan levelnya (naik via Tab).
+        const nextLevel =
+          info.level > 0
+            ? Math.min(MAX_INDENT_LEVEL, info.level)
+            : hasMarker
+              ? 1
+              : 0;
+        if (nextLevel > 0) {
+          const ins = "\n" + formatIndentPrefix(nextLevel);
+          const nextVal = val.slice(0, selStart) + ins + val.slice(selEnd);
+          commitKeyEdit(nextVal, Math.min(nextVal.length, selStart + ins.length));
+          return;
+        }
+      }
+    }
+
+    const nextVal = val.slice(0, selStart) + "\n" + val.slice(selEnd);
+    commitKeyEdit(nextVal, Math.min(nextVal.length, selStart + 1));
+    return;
+  }
+
+  if (e.key === "Backspace" && !e.isComposing) {
+    if (selStart !== selEnd) {
+      e.preventDefault();
+      commitKeyEdit(val.slice(0, selStart) + val.slice(selEnd), selStart);
+      return;
+    }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (selStart <= lineStart + info.rawPrefixLen && info.hasPrefix) {
+        e.preventDefault();
+        const nextPrefix = formatIndentPrefix(Math.max(0, info.level - 1));
+        const nextVal = val.slice(0, lineStart) + nextPrefix + info.rest + val.slice(lineEnd);
+        commitKeyEdit(nextVal, lineStart + nextPrefix.length);
+        return;
+      }
+      if (selStart === lineStart && lineStart > 0) {
+        e.preventDefault();
+        const mergePos = lineStart - 1;
+        const nextVal = val.slice(0, lineStart - 1) + info.rest + val.slice(lineEnd);
+        commitKeyEdit(nextVal, mergePos);
+        return;
+      }
+    } else if (selStart <= lineStart + info.rawPrefixLen) {
+      e.preventDefault();
+      return;
+    }
+  }
+
+  if (e.key === "Delete" && !e.isComposing) {
+    if (selStart !== selEnd) {
+      e.preventDefault();
+      commitKeyEdit(val.slice(0, selStart) + val.slice(selEnd), selStart);
+      return;
+    }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && selStart === lineEnd && lineEnd < val.length) {
+      e.preventDefault();
+      const nextNl = val.indexOf("\n", lineEnd + 1);
+      const nextLineEnd = nextNl === -1 ? val.length : nextNl;
+      const nextLineInfo = parseLineIndentPrefix(val.slice(lineEnd + 1, nextLineEnd));
+      const nextVal = val.slice(0, lineEnd) + nextLineInfo.rest + val.slice(nextLineEnd);
+      commitKeyEdit(nextVal, lineEnd);
+      return;
+    }
+  }
+
+  if (e.key === "Home" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing) {
+    const bodyStart = lineStart + info.rawPrefixLen;
+    if (info.hasPrefix) {
+      e.preventDefault();
+      if (e.shiftKey) {
+        textareaEl.setSelectionRange(Math.min(bodyStart, selEnd), Math.max(bodyStart, selEnd));
+      } else {
+        textareaEl.setSelectionRange(bodyStart, bodyStart);
+      }
+      syncAllTouchIndentBars();
+      return;
+    }
+  }
+
+  if (e.key === "ArrowLeft" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing) {
+    if (selStart === selEnd && info.hasPrefix && selStart <= lineStart + info.rawPrefixLen) {
+      e.preventDefault();
+      const targetPos = lineStart > 0 ? lineStart - 1 : lineStart + info.rawPrefixLen;
+      textareaEl.setSelectionRange(targetPos, targetPos);
+      syncAllTouchIndentBars();
+    }
+  }
+}
+
 function syncTextEditorMeta(textVal) {
   const val = String(textVal || "");
   const lines = val ? val.split("\n").length : 0;
@@ -3689,20 +4470,20 @@ function syncTextEditorMeta(textVal) {
     els.textEditorLines.textContent = `${lines} baris`;
   }
   if (els.textEditorChars) {
-    els.textEditorChars.textContent = `${chars.toLocaleString("id-ID")} / ${MAX_TEXT_CHARS.toLocaleString("id-ID")} karakter`;
-    els.textEditorChars.classList.toggle("is-near-limit", chars >= MAX_TEXT_CHARS * 0.9 && chars < MAX_TEXT_CHARS);
-    els.textEditorChars.classList.toggle("is-at-limit", chars >= MAX_TEXT_CHARS);
+    els.textEditorChars.textContent = `${chars.toLocaleString("id-ID")} karakter`;
+    els.textEditorChars.classList.remove("is-near-limit", "is-at-limit");
   }
   if (els.btnClearTextEditor) {
     els.btnClearTextEditor.disabled = chars === 0;
     if (chars === 0) resetClearConfirm();
   }
   syncTableDetectedUI(val);
+  syncAllTouchIndentBars();
 }
 
 function handleTextChange(nextText, source = "inline") {
   const page = getActivePage();
-  const clamped = String(nextText || "").slice(0, MAX_TEXT_CHARS);
+  const clamped = String(nextText || "");
   page.text = clamped;
   page._renderGen++;
 
@@ -3785,10 +4566,24 @@ function closeTextEditorModal(immediate = false) {
   textEditorCloseTimer = setTimeout(finalizeClose, 140);
 }
 
+initStructuredRichEditor(els.textInput, "inline");
+if (els.textEditorTextarea) {
+  initStructuredRichEditor(els.textEditorTextarea, "popup");
+}
+
+const labelTextInputEl = document.getElementById("label-text-input");
+if (labelTextInputEl && els.textInput) {
+  labelTextInputEl.addEventListener("click", () => els.textInput.focus());
+}
+
 els.textInput.addEventListener("input", () => {
   handleTextChange(els.textInput.value, "inline");
 });
 els.textInput.addEventListener("paste", (e) => handleSmartPaste(e, "inline"));
+els.textInput.addEventListener("keydown", (e) => handleTextareaIndentKeydown(e, els.textInput, "inline"));
+els.textInput.addEventListener("keyup", syncAllTouchIndentBars);
+els.textInput.addEventListener("click", syncAllTouchIndentBars);
+els.textInput.addEventListener("focus", syncAllTouchIndentBars);
 
 if (els.btnExpandText) {
   els.btnExpandText.addEventListener("click", openTextEditorModal);
@@ -3800,13 +4595,32 @@ if (els.textEditorTextarea) {
     handleTextChange(els.textEditorTextarea.value, "popup");
   });
   els.textEditorTextarea.addEventListener("paste", (e) => handleSmartPaste(e, "popup"));
-  els.textEditorTextarea.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-      e.preventDefault();
-      closeTextEditorModal();
-    }
-  });
+  els.textEditorTextarea.addEventListener("keydown", (e) => handleTextareaIndentKeydown(e, els.textEditorTextarea, "popup"));
+  els.textEditorTextarea.addEventListener("keyup", syncAllTouchIndentBars);
+  els.textEditorTextarea.addEventListener("click", syncAllTouchIndentBars);
+  els.textEditorTextarea.addEventListener("focus", syncAllTouchIndentBars);
 }
+
+["indent-touch-bar-inline", "indent-touch-bar-popup"].forEach((barId) => {
+  const bar = document.getElementById(barId);
+  if (!bar) return;
+  const preventFocusLoss = (e) => {
+    if (e.target.closest(".indent-touch-btn")) {
+      e.preventDefault();
+    }
+  };
+  bar.addEventListener("pointerdown", preventFocusLoss);
+  bar.addEventListener("mousedown", preventFocusLoss);
+  bar.addEventListener("click", (e) => {
+    const btn = e.target.closest(".indent-touch-btn");
+    if (!btn) return;
+    const action = btn.dataset.indentAction;
+    const targetSrc = btn.dataset.indentTarget === "popup" ? "popup" : "inline";
+    const targetEl = targetSrc === "popup" ? els.textEditorTextarea : els.textInput;
+    if (!action || !targetEl) return;
+    applyTextareaIndentAction(targetEl, targetSrc, action);
+  });
+});
 
 // ── Smart Paste & Table Builder Modal ────────────────────────────────────────
 
@@ -3895,7 +4709,8 @@ function matrixToMarkdownTable(matrix) {
   return [headerLine, sepLine, ...bodyLines].join("\n");
 }
 
-function parsePlainTextTableToMatrix(text) {
+function parsePlainTextTableToMatrix(text, options = {}) {
+  const allowMarkerTabTwoCol = Boolean(options && options.allowMarkerTabTwoCol);
   const lines = String(text || "")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
@@ -3919,32 +4734,484 @@ function parsePlainTextTableToMatrix(text) {
   }
 
   // 2. Coba TSV (Tab-Separated dari Excel / Sheets / Word / Web)
+  // Abaikan leading/trailing tab agar baris indentasi (`\tTeks`) tidak salah dibaca sebagai tabel.
   const tsvRows = [];
   for (const line of lines) {
-    if (!line.includes("\t")) continue;
-    const parts = line.split("\t").map((p) => cleanCellText(p));
+    const core = line.replace(/^[ \t]+|[ \t]+$/g, "");
+    if (!core.includes("\t")) continue;
+    const parts = core.split("\t").map((p) => cleanCellText(p));
     if (parts.length >= 2 && parts.some(Boolean)) {
       tsvRows.push(parts);
     }
   }
   if (tsvRows.length >= 2) {
+    if (
+      !allowMarkerTabTwoCol &&
+      tsvRows.every((r) => r.length === 2 && PASTE_LIST_MARKER_ONLY_RE.test(r[0]))
+    ) {
+      return null;
+    }
     return normalizeMatrix(tsvRows);
   }
   return null;
 }
 
+const PASTE_LIST_MARKER_ONLY_RE =
+  /^(?:\d{1,2}(?:\.\d{1,2})+[.)]|\d{1,3}[.)]|\((?:\d{1,3}|(?=[ivxIVX])(?:x{0,3}(?:ix|iv|v?i{0,3})|X{0,3}(?:IX|IV|V?I{0,3}))|[a-zA-Z])\)|(?=[ivx])(?:x{0,3}(?:ix|iv|v?i{0,3}))[.)]|(?=[IVX])(?:X{0,3}(?:IX|IV|V?I{0,3}))[.)]|[a-zA-Z][.)]|(?:->|=>|[-–—•◦▪▫*+→➤·o\uf000-\uf0ff]))$/;
+
+const PASTE_MARKER_TAB_BODY_RE =
+  /^((?:\d{1,2}(?:\.\d{1,2})+[.)]|\d{1,3}[.)]|\((?:\d{1,3}|(?=[ivxIVX])(?:x{0,3}(?:ix|iv|v?i{0,3})|X{0,3}(?:IX|IV|V?I{0,3}))|[a-zA-Z])\)|(?=[ivx])(?:x{0,3}(?:ix|iv|v?i{0,3}))[.)]|(?=[IVX])(?:X{0,3}(?:IX|IV|V?I{0,3}))[.)]|[a-zA-Z][.)]|(?:->|=>|[-–—•◦▪▫*+→➤·\uf000-\uf0ff])))\t+(.+)$/;
+
+function cleanPastedLineBody(bodyText) {
+  let s = String(bodyText || "").replace(/\u00a0/g, " ");
+  // Konversi bullet Private-Use/Symbol dari Word (`\uf0b7`, `o\t`, `·\t`) agar terbaca sebagai penanda `- `
+  s = s.replace(/^[\uf000-\uf0ff]+[ \t]+/, "- ");
+  s = s.replace(/^o\t+/, "- ");
+  s = s.replace(/^·[ \t]+/, "- ");
+  const mTab = s.match(PASTE_MARKER_TAB_BODY_RE);
+  if (mTab) {
+    s = `${mTab[1]} ${mTab[2].trimStart()}`;
+  }
+  return s;
+}
+
+function splitTsvCellsForPaste(line) {
+  const core = String(line || "").replace(/^[ \t]+|[ \t]+$/g, "");
+  if (!core || !core.includes("\t")) return null;
+  const parts = core.split("\t").map((p) => cleanCellText(p));
+  if (parts.length < 2 || !parts.some(Boolean)) return null;
+  return parts;
+}
+
+function normalizeTextBlockLinesToIndentTags(lines) {
+  if (!Array.isArray(lines) || lines.length === 0) return [];
+
+  // Kumpulkan jumlah spasi awal positif (dari baris tanpa tab & belum bertag) untuk mengenali langkah 2 vs 3/4 spasi.
+  const spaceCounts = [];
+  for (const rawLine of lines) {
+    const line = String(rawLine || "").replace(/\u00a0/g, " ");
+    if (!line.trim() || INDENT_TAG_JS_RE.test(line)) continue;
+    const mLead = line.match(/^([ \t]*)/);
+    const lead = mLead ? mLead[1] : "";
+    if (!lead.includes("\t") && lead.length >= 2) {
+      spaceCounts.push(lead.length);
+    }
+  }
+  const minPosSpaces = spaceCounts.length ? Math.min(...spaceCounts) : 0;
+  const fixedStep2 = minPosSpaces === 2;
+  const tabUnit = minPosSpaces >= 2 ? minPosSpaces : SPACES_PER_LEVEL;
+
+  let stack = [0];
+  const out = [];
+
+  for (const rawLine of lines) {
+    const line = String(rawLine || "").replace(/\u00a0/g, " ");
+    const mTag = line.match(INDENT_TAG_JS_RE);
+    if (mTag) {
+      const lvl = Math.min(MAX_INDENT_LEVEL, Math.max(0, parseInt(mTag[1], 10) || 0));
+      const restCleaned = cleanPastedLineBody(line.slice(mTag[0].length));
+      out.push(formatIndentPrefix(lvl) + restCleaned);
+      stack = [0];
+      for (let k = 1; k <= lvl; k++) stack.push(k * tabUnit);
+      continue;
+    }
+
+    if (!line.trim()) {
+      out.push("");
+      continue;
+    }
+
+    const mLead = line.match(/^([ \t]*)(.*)$/);
+    const lead = mLead ? mLead[1] : "";
+    const rest = mLead ? mLead[2] : line;
+
+    // Abaikan 1 spasi nyasar tanpa tab agar tidak memunculkan [indent 1] secara keliru
+    if (!lead.includes("\t") && lead.length === 1) {
+      stack = [0];
+      const cleaned = cleanPastedLineBody(rest);
+      out.push(cleaned !== rest ? ` ${cleaned}` : line);
+      continue;
+    }
+
+    const width = lead.replace(/\t/g, " ".repeat(tabUnit)).length;
+    let level = 0;
+    if (width === 0) {
+      stack = [0];
+      level = 0;
+    } else if (fixedStep2) {
+      level = Math.min(MAX_INDENT_LEVEL, Math.floor(width / 2));
+      stack = [0];
+      for (let k = 1; k <= level; k++) stack.push(k * 2);
+    } else {
+      if (width > stack[stack.length - 1]) {
+        stack.push(width);
+      } else {
+        while (stack.length > 1 && stack[stack.length - 1] > width) {
+          stack.pop();
+        }
+        if (width > stack[stack.length - 1]) {
+          stack.push(width);
+        }
+      }
+      level = Math.min(MAX_INDENT_LEVEL, stack.length - 1);
+    }
+
+    out.push(formatIndentPrefix(level) + cleanPastedLineBody(rest));
+  }
+
+  return out;
+}
+
+function normalizePlainTextForPaste(plain) {
+  const norm = String(plain || "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(/\u00a0/g, " ");
+  if (!norm) return "";
+
+  const lines = norm.split("\n");
+  const pieces = [];
+  let textBuf = [];
+  const flushTextBuf = () => {
+    if (!textBuf.length) return;
+    pieces.push(...normalizeTextBlockLinesToIndentTags(textBuf));
+    textBuf = [];
+  };
+
+  let i = 0;
+  while (i < lines.length) {
+    // 1. Blok tabel Markdown pipe
+    const p1 = splitPipeCells(lines[i]);
+    if (p1 && !isMdSeparatorCells(p1) && i + 1 < lines.length) {
+      const p2 = splitPipeCells(lines[i + 1]);
+      if (p2 && (isMdSeparatorCells(p2) || Math.abs(p2.length - p1.length) <= 1)) {
+        flushTextBuf();
+        pieces.push(lines[i].trim());
+        pieces.push(lines[i + 1].trim());
+        i += 2;
+        while (i < lines.length) {
+          const pc = splitPipeCells(lines[i]);
+          if (!pc) break;
+          pieces.push(lines[i].trim());
+          i++;
+        }
+        continue;
+      }
+    }
+
+    // 2. Blok tabel TSV internal (Excel / Sheets), tidak termasuk Word `marker\ttext` list
+    const t1 = splitTsvCellsForPaste(lines[i]);
+    if (t1) {
+      const tsvRows = [t1];
+      const baseCols = t1.length;
+      let j = i + 1;
+      while (j < lines.length) {
+        const tj = splitTsvCellsForPaste(lines[j]);
+        if (!tj || Math.abs(tj.length - baseCols) > 1) break;
+        tsvRows.push(tj);
+        j++;
+      }
+      const isWordList =
+        tsvRows.length >= 2 && tsvRows.every((r) => r.length === 2 && PASTE_LIST_MARKER_ONLY_RE.test(r[0]));
+      if (tsvRows.length >= 2 && !isWordList) {
+        flushTextBuf();
+        const mdTbl = matrixToMarkdownTable(tsvRows);
+        if (mdTbl) pieces.push(mdTbl);
+        i = j;
+        continue;
+      }
+    }
+
+    textBuf.push(lines[i]);
+    i++;
+  }
+
+  flushTextBuf();
+  return pieces.join("\n");
+}
+
+function toAlphaMarker(num) {
+  let n = Math.max(1, Math.floor(num));
+  let res = "";
+  while (n > 0) {
+    n--;
+    res = String.fromCharCode(65 + (n % 26)) + res;
+    n = Math.floor(n / 26);
+  }
+  return res || "A";
+}
+
+function toRomanMarker(num) {
+  const n = Math.floor(num);
+  if (n < 1 || n > 39) return null;
+  const table = [
+    [10, "X"],
+    [9, "IX"],
+    [5, "V"],
+    [4, "IV"],
+    [1, "I"],
+  ];
+  let rem = n;
+  let res = "";
+  for (const [val, sym] of table) {
+    while (rem >= val) {
+      res += sym;
+      rem -= val;
+    }
+  }
+  return res;
+}
+
+function getOlListType(olEl) {
+  const attr = (olEl.getAttribute("type") || "").trim();
+  if (attr) return attr;
+  const style = olEl.getAttribute("style") || "";
+  const m = style.match(/list-style-type\s*:\s*([^;]+)/i);
+  if (!m) return "1";
+  const st = m[1].trim().toLowerCase();
+  if (st === "lower-alpha" || st === "lower-latin") return "a";
+  if (st === "upper-alpha" || st === "upper-latin") return "A";
+  if (st === "lower-roman") return "i";
+  if (st === "upper-roman") return "I";
+  return "1";
+}
+
+function formatOrderedListMarker(num, olType) {
+  if (olType === "a") return `${toAlphaMarker(num).toLowerCase()}.`;
+  if (olType === "A") return `${toAlphaMarker(num).toUpperCase()}.`;
+  if (olType === "i") return `${toRomanMarker(num)?.toLowerCase() || num}.`;
+  if (olType === "I") return `${toRomanMarker(num)?.toUpperCase() || num}.`;
+  return `${num}.`;
+}
+
+function getGoogleDocsListLevel(el) {
+  const cls = String(el.className || "");
+  const m = cls.match(/\blst-kix_[^"\s]+-(\d+)\b/);
+  return m ? Math.max(0, parseInt(m[1], 10) || 0) : null;
+}
+
+function getAriaIndentLevel(el) {
+  const raw = el.getAttribute && el.getAttribute("aria-level");
+  if (!raw) return null;
+  const n = parseInt(raw, 10);
+  return Number.isFinite(n) && n >= 1 ? n - 1 : null;
+}
+
+function parseCssLengthToPt(valStr) {
+  const m = String(valStr || "").match(/([\d.]+)\s*(pt|px|in|cm|mm|em|rem)/i);
+  if (!m) return 0;
+  const num = parseFloat(m[1]);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  const unit = m[2].toLowerCase();
+  if (unit === "pt") return num;
+  if (unit === "px") return num * 0.75;
+  if (unit === "in") return num * 72;
+  if (unit === "cm") return num * 28.35;
+  if (unit === "mm") return num * 2.835;
+  if (unit === "em" || unit === "rem") return num * 12;
+  return 0;
+}
+
+function getWordParagraphInfo(el) {
+  const styleAttr = (el.getAttribute && el.getAttribute("style")) || "";
+  const cls = String((el.getAttribute && el.getAttribute("class")) || "");
+  const hasIgnoreSpan = Boolean(el.querySelector && el.querySelector('[style*="mso-list"]'));
+
+  const mMso = styleAttr.match(/mso-list\s*:[^;]*\blevel(\d+)/i);
+  if (mMso) {
+    const lvl = Math.min(MAX_INDENT_LEVEL, Math.max(0, (parseInt(mMso[1], 10) || 1) - 1));
+    return { isWordList: true, level: lvl, hasIgnoreSpan };
+  }
+  const mMargin = styleAttr.match(/margin-left\s*:\s*([^;]+)/i);
+  const marginPt = mMargin ? parseCssLengthToPt(mMargin[1]) : 0;
+  if (/\bMsoListParagraph/i.test(cls)) {
+    const lvl = marginPt > 0 ? Math.min(MAX_INDENT_LEVEL, Math.max(0, Math.round(marginPt / 36) - 1)) : 0;
+    return { isWordList: true, level: lvl, hasIgnoreSpan };
+  }
+  if (/\bMso/i.test(cls) && marginPt >= 18) {
+    const lvl = Math.min(MAX_INDENT_LEVEL, Math.max(0, Math.round(marginPt / 36)));
+    return { isWordList: false, level: lvl, hasIgnoreSpan: false };
+  }
+  return null;
+}
+
+function collectHtmlInlineLines(rootNode) {
+  const lines = [];
+  let buf = "";
+
+  const pushText = (txt) => {
+    buf += String(txt || "").replace(/\r?\n/g, " ").replace(/\t+/g, " ").replace(/\u00a0/g, " ");
+  };
+
+  const walkInline = (node, insideMsoIgnore = false) => {
+    if (!node) return;
+    if (node.nodeType === Node.TEXT_NODE) {
+      pushText(node.textContent || "");
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const tag = node.tagName.toUpperCase();
+    if (tag === "STYLE" || tag === "SCRIPT" || tag === "META" || tag === "LINK") return;
+    if (tag === "BR") {
+      lines.push(buf);
+      buf = "";
+      return;
+    }
+    const styleStr = (node.getAttribute && node.getAttribute("style")) || "";
+    const isMsoIgnore = insideMsoIgnore || /mso-list\s*:\s*Ignore/i.test(styleStr);
+    if (isMsoIgnore && !insideMsoIgnore) {
+      const rawTxt = (node.textContent || "").replace(/\u00a0/g, " ").trim();
+      if (rawTxt) {
+        const cleanMarker =
+          /^[\uf000-\uf0ff·o•◦▪▫*+→➤\-]+$/.test(rawTxt) || /^[]+$/.test(rawTxt)
+            ? "- "
+            : `${rawTxt} `;
+        buf += cleanMarker;
+        return;
+      }
+    }
+    Array.from(node.childNodes).forEach((ch) => walkInline(ch, isMsoIgnore));
+  };
+
+  walkInline(rootNode, false);
+  lines.push(buf);
+  return lines
+    .map((l) => cleanPastedLineBody(l.replace(/[ \t]+/g, " ").trim()))
+    .filter(Boolean);
+}
+
 function convertHtmlClipboardToSmartText(html) {
-  if (!html || !/<table[\s>]/i.test(html)) return null;
+  const hasRichStructure =
+    /<(table|ol|ul|li)\b/i.test(html || "") ||
+    /mso-list\s*:|MsoListParagraph|\baria-level\s*=/i.test(html || "");
+  if (!html || !hasRichStructure) return null;
+
   try {
     const parser = new DOMParser();
     const doc = parser.parseFromString(html, "text/html");
-    if (!doc || !doc.body || !doc.body.querySelector("table")) return null;
+    if (!doc || !doc.body) return null;
 
     const pieces = [];
+
+    const hasNestedStructure = (el) => {
+      if (!el || !el.querySelector) return false;
+      if (el.querySelector("table, ol, ul, pre, .MsoListParagraph, [aria-level]")) return true;
+      return Array.from(el.querySelectorAll('[style*="mso-list"]')).some(
+        (child) => !/mso-list\s*:\s*Ignore/i.test(child.getAttribute("style") || "")
+      );
+    };
+
+    const emitListItem = (liEl, marker, itemLevel) => {
+      const hasWordIgnore = Boolean(liEl.querySelector && liEl.querySelector('[style*="mso-list"]'));
+      let emittedPrimary = false;
+      let inlineParts = [];
+
+      const emitItemLines = (lines) => {
+        lines.forEach((ln) => {
+          const usePrefix = emittedPrimary
+            ? formatIndentPrefix(Math.min(MAX_INDENT_LEVEL, itemLevel + 1))
+            : formatIndentPrefix(itemLevel);
+          if (!emittedPrimary) {
+            emittedPrimary = true;
+            const alreadyHasBullet = marker === "-" && /^[-–—•◦▪▫*+→➤]\s/.test(ln);
+            const alreadyHasOl = marker !== "-" && ln.startsWith(`${marker} `);
+            if (hasWordIgnore || alreadyHasBullet || alreadyHasOl) {
+              pieces.push(`${usePrefix}${ln}`);
+            } else {
+              pieces.push(`${usePrefix}${marker} ${ln}`);
+            }
+          } else {
+            pieces.push(`${usePrefix}${ln}`);
+          }
+        });
+      };
+
+      const flushInline = () => {
+        if (!inlineParts.length) return;
+        const container = doc.createElement("div");
+        inlineParts.forEach((n) => container.appendChild(n.cloneNode(true)));
+        inlineParts = [];
+        emitItemLines(collectHtmlInlineLines(container));
+      };
+
+      const walkLiChild = (node) => {
+        if (!node) return;
+        if (node.nodeType === Node.TEXT_NODE) {
+          if ((node.textContent || "").trim()) inlineParts.push(node);
+          return;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) return;
+        const tag = node.tagName.toUpperCase();
+        if (tag === "STYLE" || tag === "SCRIPT" || tag === "META" || tag === "LINK") return;
+
+        if (tag === "UL" || tag === "OL") {
+          flushInline();
+          walkListElement(node, itemLevel + 1);
+          return;
+        }
+        if (tag === "TABLE") {
+          flushInline();
+          const mat = extractTableMatrixFromElement(node);
+          if (mat) pieces.push(`\n${matrixToMarkdownTable(mat)}\n`);
+          return;
+        }
+        if (tag === "PRE") {
+          flushInline();
+          const preLines = (node.textContent || "").replace(/\r\n/g, "\n").split("\n");
+          pieces.push(...normalizeTextBlockLinesToIndentTags(preLines));
+          return;
+        }
+        if (tag === "P" || tag === "DIV" || tag === "BLOCKQUOTE" || /^H[1-6]$/.test(tag)) {
+          flushInline();
+          if (hasNestedStructure(node)) {
+            Array.from(node.childNodes).forEach(walkLiChild);
+            flushInline();
+          } else {
+            emitItemLines(collectHtmlInlineLines(node));
+          }
+          return;
+        }
+        inlineParts.push(node);
+      };
+
+      Array.from(liEl.childNodes).forEach(walkLiChild);
+      flushInline();
+    };
+
+    const walkListElement = (listEl, listDepth) => {
+      const isOrdered = listEl.tagName.toUpperCase() === "OL";
+      const olType = isOrdered ? getOlListType(listEl) : "";
+      let counter = isOrdered ? parseInt(listEl.getAttribute("start") || "1", 10) || 1 : 1;
+      const gDocsLevel = getGoogleDocsListLevel(listEl);
+
+      Array.from(listEl.children).forEach((child) => {
+        const tag = child.tagName.toUpperCase();
+        if (tag === "OL" || tag === "UL") {
+          walkListElement(child, listDepth + 1);
+          return;
+        }
+        if (tag !== "LI") return;
+        if (isOrdered) {
+          const valAttr = parseInt(child.getAttribute("value") || "", 10);
+          if (Number.isFinite(valAttr) && valAttr >= 1) counter = valAttr;
+        }
+        const marker = isOrdered ? formatOrderedListMarker(counter++, olType) : "-";
+        const ariaLvl = getAriaIndentLevel(child);
+        const rawLevel =
+          ariaLvl !== null
+            ? Math.max(listDepth, ariaLvl)
+            : gDocsLevel !== null
+              ? Math.max(listDepth, gDocsLevel)
+              : listDepth;
+        const itemLevel = Math.min(MAX_INDENT_LEVEL, Math.max(0, rawLevel));
+        emitListItem(child, marker, itemLevel);
+      });
+    };
+
     const walkNode = (node) => {
       if (!node) return;
       if (node.nodeType === Node.TEXT_NODE) {
-        const t = node.textContent.replace(/\s+/g, " ").trim();
+        const t = cleanPastedLineBody((node.textContent || "").replace(/\s+/g, " ").trim());
         if (t) pieces.push(t);
         return;
       }
@@ -3954,34 +5221,44 @@ function convertHtmlClipboardToSmartText(html) {
 
       if (tag === "TABLE") {
         const mat = extractTableMatrixFromElement(node);
-        if (mat) {
-          pieces.push(`\n${matrixToMarkdownTable(mat)}\n`);
-        }
-        return;
-      }
-
-      if (node.querySelector && node.querySelector("table")) {
-        Array.from(node.childNodes).forEach(walkNode);
+        if (mat) pieces.push(`\n${matrixToMarkdownTable(mat)}\n`);
         return;
       }
 
       if (tag === "UL" || tag === "OL") {
-        Array.from(node.children).forEach((li, idx) => {
-          const txt = cleanCellText(li.textContent || "");
-          if (txt) {
-            pieces.push(tag === "OL" ? `${idx + 1}. ${txt}` : `- ${txt}`);
-          }
+        walkListElement(node, 0);
+        return;
+      }
+
+      if (tag === "LI") {
+        const ariaLvl = getAriaIndentLevel(node);
+        emitListItem(node, "-", Math.min(MAX_INDENT_LEVEL, ariaLvl ?? 0));
+        return;
+      }
+
+      if (tag === "PRE") {
+        const preLines = (node.textContent || "").replace(/\r\n/g, "\n").split("\n");
+        pieces.push(...normalizeTextBlockLinesToIndentTags(preLines));
+        return;
+      }
+
+      const wordInfo = getWordParagraphInfo(node);
+      if (wordInfo && !(node.querySelector && node.querySelector("table, ol, ul, pre"))) {
+        const wLines = collectHtmlInlineLines(node);
+        wLines.forEach((ln, idx) => {
+          const lvl = idx === 0 ? wordInfo.level : Math.min(MAX_INDENT_LEVEL, wordInfo.level + 1);
+          pieces.push(formatIndentPrefix(lvl) + ln);
         });
         return;
       }
 
-      const blockText = (node.innerText || node.textContent || "")
-        .replace(/\r\n/g, "\n")
-        .split("\n")
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .join("\n");
-      if (blockText) pieces.push(blockText);
+      if (hasNestedStructure(node)) {
+        Array.from(node.childNodes).forEach(walkNode);
+        return;
+      }
+
+      const lines = collectHtmlInlineLines(node);
+      if (lines.length) pieces.push(...lines);
     };
 
     Array.from(doc.body.childNodes).forEach(walkNode);
@@ -4000,9 +5277,23 @@ function insertTextAtCursor(textareaEl, snippet, source) {
   const cur = textareaEl.value || "";
   const start = Number.isFinite(textareaEl.selectionStart) ? textareaEl.selectionStart : cur.length;
   const end = Number.isFinite(textareaEl.selectionEnd) ? textareaEl.selectionEnd : cur.length;
-  const nextVal = (cur.slice(0, start) + snippet + cur.slice(end)).slice(0, MAX_TEXT_CHARS);
+
+  // Cegah tag ganda (`[indent 1] [indent 1] `) atau tabel Markdown rusak saat menempel pada baris indent kosong
+  let effectiveStart = start;
+  const lineStart = start > 0 ? cur.lastIndexOf("\n", start - 1) + 1 : 0;
+  const beforeCaretOnLine = cur.slice(lineStart, start);
+  const firstSnippetLine = String(snippet || "").split("\n")[0] || "";
+  if (
+    beforeCaretOnLine.length > 0 &&
+    parseLineIndentPrefix(beforeCaretOnLine).rest === "" &&
+    (INDENT_TAG_JS_RE.test(firstSnippetLine) || Boolean(splitPipeCells(firstSnippetLine)))
+  ) {
+    effectiveStart = lineStart;
+  }
+
+  const nextVal = cur.slice(0, effectiveStart) + snippet + cur.slice(end);
   textareaEl.value = nextVal;
-  const newPos = Math.min(start + snippet.length, nextVal.length);
+  const newPos = Math.min(effectiveStart + snippet.length, nextVal.length);
   try {
     textareaEl.setSelectionRange(newPos, newPos);
   } catch {
@@ -4018,7 +5309,7 @@ function handleSmartPaste(e, source) {
   const plain = dt.getData("text/plain") || "";
   const targetEl = source === "popup" ? els.textEditorTextarea : els.textInput;
 
-  // 1. Jika clipboard membawa <table> HTML (mis. salin langsung dari ChatGPT/Gemini/Word)
+  // 1. Jika clipboard membawa struktur kaya HTML (<table>, <ol>/<ul>, daftar MS Word / Google Docs)
   const convertedHtml = convertHtmlClipboardToSmartText(html);
   if (convertedHtml) {
     e.preventDefault();
@@ -4027,14 +5318,12 @@ function handleSmartPaste(e, source) {
     return;
   }
 
-  // 2. Jika teks biasa berupa TSV murni (Excel/Sheets), konversi ke Markdown pipe rapi
-  if (plain.includes("\t") && !plain.includes("|")) {
-    const tsvMat = parsePlainTextTableToMatrix(plain);
-    if (tsvMat) {
-      e.preventDefault();
-      if (source === "popup") resetClearConfirm();
-      insertTextAtCursor(targetEl, matrixToMarkdownTable(tsvMat), source);
-    }
+  // 2. Normalisasi teks biasa & cegah HTML kaya eksternal masuk mentah ke contenteditable
+  if (plain || html) {
+    e.preventDefault();
+    const normalizedPlain = normalizePlainTextForPaste(plain);
+    if (source === "popup") resetClearConfirm();
+    insertTextAtCursor(targetEl, normalizedPlain, source);
   }
 }
 
@@ -4260,7 +5549,7 @@ function handleTableBuilderPastePayload(html, plain) {
     }
   }
   if (!mat && plain) {
-    mat = parsePlainTextTableToMatrix(plain);
+    mat = parsePlainTextTableToMatrix(plain, { allowMarkerTabTwoCol: true });
   }
   if (mat && mat.length >= 2 && mat[0].length >= 2) {
     tableBuilderMatrix = mat;

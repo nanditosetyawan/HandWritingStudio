@@ -3781,13 +3781,222 @@ textarea {
 
 /* ── Textarea Expand Button & Popup Editor ──────────────────────────────── */
 
+.indent-touch-bar {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .indent-touch-bar {
+    display: none !important;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .indent-touch-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--surface);
+  }
+
+  .text-editor-body {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .indent-touch-bar--modal {
+    margin-bottom: 0;
+  }
+
+  .indent-touch-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .indent-touch-btn {
+    min-width: 44px;
+    height: 38px;
+    padding: 0 10px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: var(--bg);
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  }
+
+  .indent-touch-btn:hover:not(:disabled),
+  .indent-touch-btn:active:not(:disabled) {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #ffffff;
+  }
+
+  .indent-touch-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .indent-touch-btn:disabled {
+    opacity: 0.38;
+    cursor: not-allowed;
+    background: transparent;
+  }
+
+  .indent-level-tag {
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+    padding: 0 8px;
+    white-space: nowrap;
+  }
+
+  .indent-level-tag.is-indented {
+    color: var(--text);
+  }
+}
+
 .textarea-wrap {
   position: relative;
 }
 
-.textarea-wrap textarea {
+.textarea-wrap textarea,
+.textarea-wrap .hw-rich-editor--inline {
   display: block;
-  padding-bottom: 36px;
+  padding-bottom: 38px;
+}
+
+/* ── Structured Rich Editor with Stepped Hanging Indent ─────────────────── */
+
+.hw-rich-editor {
+  position: relative;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text);
+  background: var(--bg);
+  outline: none;
+  overflow-y: auto;
+  overflow-x: hidden;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+  --hw-tag-w: 58px;
+  --hw-tag-gap: 6px;
+  --hw-tag-fs: 11px;
+}
+
+.hw-rich-editor:focus {
+  border-color: var(--border-strong);
+}
+
+.hw-rich-editor--inline {
+  min-height: 110px;
+  height: 152px;
+  max-height: 460px;
+  resize: vertical;
+}
+
+.hw-rich-editor--popup {
+  --hw-tag-w: 62px;
+  --hw-tag-gap: 7px;
+  --hw-tag-fs: 11.5px;
+}
+
+.hw-rich-editor[data-empty="true"]::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  right: 12px;
+  color: var(--text-muted);
+  opacity: 0.72;
+  pointer-events: none;
+  white-space: pre-wrap;
+  line-height: inherit;
+}
+
+.hw-rich-editor--popup[data-empty="true"]::before {
+  top: 14px;
+  left: 16px;
+  right: 16px;
+}
+
+.hw-ed-line {
+  --hw-indent-step: calc(var(--hw-tag-w) / 2);
+  --hw-tag-slot: calc(var(--hw-tag-w) + var(--hw-tag-gap));
+  min-height: 1.55em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  margin: 0;
+  padding: 0;
+}
+
+.hw-ed-line[data-indent="1"] {
+  padding-left: calc(var(--hw-indent-step) * 1 + var(--hw-tag-slot));
+  text-indent: calc(-1 * var(--hw-tag-slot));
+}
+
+.hw-ed-line[data-indent="2"] {
+  padding-left: calc(var(--hw-indent-step) * 2 + var(--hw-tag-slot));
+  text-indent: calc(-1 * var(--hw-tag-slot));
+}
+
+.hw-ed-line[data-indent="3"] {
+  padding-left: calc(var(--hw-indent-step) * 3 + var(--hw-tag-slot));
+  text-indent: calc(-1 * var(--hw-tag-slot));
+}
+
+.hw-ed-line[data-indent="4"] {
+  padding-left: calc(var(--hw-indent-step) * 4 + var(--hw-tag-slot));
+  text-indent: calc(-1 * var(--hw-tag-slot));
+}
+
+.hw-ed-line[data-indent="5"] {
+  padding-left: calc(var(--hw-indent-step) * 5 + var(--hw-tag-slot));
+  text-indent: calc(-1 * var(--hw-tag-slot));
+}
+
+.hw-indent-tag {
+  display: inline-block;
+  width: var(--hw-tag-w);
+  margin-right: var(--hw-tag-gap);
+  padding: 1px 0;
+  border-radius: 5px;
+  border: 1px solid rgba(32, 33, 36, 0.14);
+  background: rgba(32, 33, 36, 0.05);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: var(--hw-tag-fs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  text-indent: 0;
+  text-align: center;
+  vertical-align: baseline;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
 }
 
 .textarea-expand-btn {
@@ -4340,6 +4549,12 @@ textarea {
 
   .text-editor-body {
     padding: 12px 14px;
+  }
+
+  .hw-rich-editor--popup {
+    --hw-tag-w: 58px;
+    --hw-tag-gap: 6px;
+    --hw-tag-fs: 11px;
   }
 
   .text-editor-footer {

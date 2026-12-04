@@ -99,10 +99,11 @@ def _is_md_separator(cells: List[str]) -> bool:
 
 
 def _split_tsv_cells(line: str) -> Optional[List[str]]:
-    """Pecah baris bertab menjadi list sel jika minimal 2 kolom."""
-    if "\t" not in line:
+    """Pecah baris bertab internal menjadi list sel jika minimal 2 kolom (abaikan tab awal baris)."""
+    core = line.strip(" \t")
+    if "\t" not in core:
         return None
-    parts = [p.strip() for p in line.split("\t")]
+    parts = [p.strip() for p in core.split("\t")]
     if len(parts) < 2 or not any(parts):
         return None
     return parts

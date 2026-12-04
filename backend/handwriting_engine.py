@@ -14,6 +14,7 @@ Perbaikan v6:
 from __future__ import annotations
 from dataclasses import dataclass, replace
 from functools import lru_cache
+import math
 import re
 import cv2
 import numpy as np
@@ -243,6 +244,7 @@ def _compose_line_from_words(
     font_size: int,
     ink_color: Tuple[int, int, int],
     injector: Optional[VariationInjector] = None,
+    tilt_ref_x: float = 0.0,
 ) -> Tuple[Image.Image, int]:
     """Tempelkan daftar kata (x_start_word, items) ke satu LineRegion mengikuti kurva garis."""
     line_w = max(line_region.x_end - line_region.x_start, 20)
@@ -300,7 +302,11 @@ def _compose_line_from_words(
                 ink_left = it["ink_left"]
 
             paste_x = int(round(char_x + var.x_offset_px - ink_left))
-            tilt_dy = injector.line_tilt_offset(char_x) if (injector is not None and hasattr(injector, "line_tilt_offset")) else 0.0
+            tilt_dy = (
+                injector.line_tilt_offset(max(0.0, char_x - tilt_ref_x))
+                if (injector is not None and hasattr(injector, "line_tilt_offset"))
+                else 0.0
+            )
             y_base_canvas = y_base_global - canvas_top_y + tilt_dy
             paste_y = int(round(y_base_canvas - char_img.height / 2.0 + var.baseline_shift_px + it.get("word_dy", 0.0) + 0.5))
 
@@ -364,6 +370,105 @@ class TextRenderSplit:
     overflow_text: str
     overflow_joiner: str
     lines_available: int
+    overflow_cont_indent: float = 0.0
+
+
+SPACES_PER_LEVEL = 2
+_MAX_HARD_INDENT_LEVEL = 6
+_INDENT_TAG_RE = re.compile(r"^[ \t]*\[indent[ \t]+(?P<lvl>\d+)\][ \t]*", re.IGNORECASE)
+_INDENT_STAGE_A_RE = re.compile(r"^(?P<indent>[ \t]*)(?P<rest>.*)$")
+_MARKER_STAGE_B_RE = re.compile(
+    r"^(?P<marker>(?:\d{1,2}(?:\.\d{1,2})+[.)]|\d{1,3}[.)]|\((?:\d{1,3}|(?=[ivxIVX])(?:x{0,3}(?:ix|iv|v?i{0,3})|X{0,3}(?:IX|IV|V?I{0,3}))|[a-zA-Z])\)|(?=[ivx])(?:x{0,3}(?:ix|iv|v?i{0,3}))[.)]|(?=[IVX])(?:X{0,3}(?:IX|IV|V?I{0,3}))[.)]|[a-zA-Z][.)]|(?:->|=>|[-–—•◦▪▫*+→➤])))(?P<gap>[ ]+)(?P<body>\S.*)$"
+)
+
+
+def _has_printable_text(text: str) -> bool:
+    """True bila teks mengandung minimal 1 karakter cetak non-spasi di luar tag `[indent N]`."""
+    if not text:
+        return False
+    for ln in str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if not ln.strip():
+            continue
+        if _INDENT_TAG_RE.sub("", ln).strip():
+            return True
+    return False
+
+
+def _parse_indented_line(para: str) -> Tuple[int, Optional[str], str, int]:
+    """
+    Parse indentasi 2 tahap:
+      Tahap A: ekstrak tag `[indent N]` dari editor ATAU spasi/tab awal (1 tab -> 2 spasi),
+               sehingga tag editor tidak pernah tercetak di atas kertas.
+      Tahap B: deteksi penanda daftar (1., A., (iv), -, ->, dll.) beserta spasi pemisah wajib.
+    Return: (n_raw, marker_or_none, body_str, body_offset_in_para)
+    """
+    src = para or ""
+    m_tag = _INDENT_TAG_RE.match(src)
+    if m_tag:
+        n_raw = max(0, int(m_tag.group("lvl")))
+        rest_offset = m_tag.end()
+        rest = src[rest_offset:]
+    else:
+        m_indent = _INDENT_STAGE_A_RE.match(src)
+        if not m_indent:
+            return 0, None, src, 0
+        indent_raw = m_indent.group("indent")
+        rest = m_indent.group("rest")
+        rest_offset = m_indent.start("rest")
+        indent_norm = indent_raw.replace("\t", "  ")
+        n_raw = len(indent_norm) // SPACES_PER_LEVEL
+
+    if rest:
+        m_mark = _MARKER_STAGE_B_RE.match(rest)
+        if m_mark:
+            marker = m_mark.group("marker")
+            body = m_mark.group("body")
+            body_offset = rest_offset + m_mark.start("body")
+            return n_raw, marker, body, body_offset
+
+    return n_raw, None, rest, rest_offset
+
+
+def _compute_tab_stop_metrics(line_w: float, font, font_size: int, space_w: float) -> dict:
+    """Hitung lebar tab-stop proporsional & batas level maksimum aman pada kanvas."""
+    w_usable = max(float(line_w), 20.0)
+    s_f = max(float(font_size), 1.0)
+    x_left = 6.0
+    x_right = max(w_usable - 6.0, x_left + 16.0)
+    w_gap = max(0.35 * s_f, float(space_w))
+
+    try:
+        w_00 = float(font.getlength("00.")) if hasattr(font, "getlength") else None
+    except Exception:
+        w_00 = None
+    if w_00 is not None and w_00 > 0:
+        w_raw = w_00 + w_gap
+        w_tab = min(max(1.8 * s_f, min(w_raw, 2.6 * s_f)), 0.12 * w_usable)
+    else:
+        w_tab = min(2.2 * s_f, 0.12 * w_usable)
+    w_tab = max(w_tab, 4.0)
+
+    try:
+        w_ch = float(font.getlength("n")) if hasattr(font, "getlength") else 0.55 * s_f
+    except Exception:
+        w_ch = 0.55 * s_f
+    w_ch = max(w_ch, 0.35 * s_f)
+    w_min = min(14.0 * w_ch, max((x_right - x_left) * 0.45, 16.0))
+
+    n_ratio = math.floor((0.50 * w_usable) / w_tab)
+    n_char = math.floor((w_usable - w_min) / w_tab)
+    n_text_max = max(1, min(_MAX_HARD_INDENT_LEVEL, n_ratio, n_char))
+    n_marker_max = max(0, n_text_max - 1)
+
+    return {
+        "x_left": x_left,
+        "x_right": x_right,
+        "w_gap": w_gap,
+        "w_tab": w_tab,
+        "w_min": w_min,
+        "n_text_max": n_text_max,
+        "n_marker_max": n_marker_max,
+    }
 
 
 def _extract_word_tokens(para: str, para_start: int) -> List[Tuple[str, int, int]]:
@@ -391,6 +496,7 @@ def render_text_with_overflow(
     supersample: int = 4,
     chaos: float = 1.0,
     table_border: str = "grid",
+    cont_indent: float = 0.0,
 ) -> TextRenderSplit:
     """
     Render teks & tabel mulai dari `start_line` (1-based) sekaligus menentukan titik
@@ -398,15 +504,15 @@ def render_text_with_overflow(
     """
     norm_text, line_spans, block_entries = parse_document_blocks_with_spans(text)
     if not line_regions:
-        return TextRenderSplit([], "", norm_text.lstrip() if norm_text.strip() else "", "\n", 0)
+        return TextRenderSplit([], "", norm_text.lstrip() if _has_printable_text(norm_text) else "", "\n", 0)
 
     start_idx = max(0, min(start_line - 1, len(line_regions) - 1))
     writable_regions = line_regions[start_idx:]
     avail_total = len(writable_regions)
     if not writable_regions:
-        return TextRenderSplit([], "", norm_text.lstrip() if norm_text.strip() else "", "\n", 0)
+        return TextRenderSplit([], "", norm_text.lstrip() if _has_printable_text(norm_text) else "", "\n", 0)
 
-    if not norm_text.strip():
+    if not _has_printable_text(norm_text):
         return TextRenderSplit([], norm_text, "", " ", avail_total)
 
     injector = VariationInjector(style, seed=seed, ink_weight=ink_weight, chaos=chaos)
@@ -425,13 +531,15 @@ def render_text_with_overflow(
     reg_idx = 0
     split_idx: Optional[int] = None
     overflow_joiner = " "
+    overflow_cont_indent = 0.0
     fitted_override: Optional[str] = None
     overflow_override: Optional[str] = None
+    safe_cont_indent = max(0.0, float(cont_indent or 0.0))
 
     for block, s_li, e_li in block_entries:
         block_start_char = line_spans[s_li][0] if s_li < len(line_spans) else len(norm_text)
         if reg_idx >= avail_total:
-            if norm_text[block_start_char:].strip():
+            if _has_printable_text(norm_text[block_start_char:]):
                 split_idx = block_start_char
                 overflow_joiner = "\n"
             break
@@ -483,25 +591,88 @@ def render_text_with_overflow(
             li = s_li + p_offset
             p_start = line_spans[li][0] if li < len(line_spans) else len(norm_text)
             if reg_idx >= avail_total:
-                if norm_text[p_start:].strip():
+                if _has_printable_text(norm_text[p_start:]):
                     split_idx = p_start
                     overflow_joiner = "\n"
+                    overflow_cont_indent = 0.0
                 break
 
-            words = _extract_word_tokens(para, p_start)
-            if not words:
+            n_raw, marker, body_str, body_offset = _parse_indented_line(para)
+            words = _extract_word_tokens(body_str, p_start + body_offset)
+
+            if not words and marker is None:
                 reg_idx += 1
                 continue
 
-            placed_words: List[Tuple[float, List[dict]]] = []
-            x_cursor = injector.line_start_offset() if hasattr(injector, "line_start_offset") else 6.0
             word_bias = injector.session.word_space_bias if hasattr(injector, "session") else 1.0
+
+            def _compute_anchors_for_region(region_obj) -> Tuple[float, Optional[float], float, dict, list, float]:
+                lw = max(region_obj.x_end - region_obj.x_start, 20)
+                metrics = _compute_tab_stop_metrics(lw, font, font_size, space_w)
+                x_left = metrics["x_left"]
+                x_right = metrics["x_right"]
+                w_tab = metrics["w_tab"]
+                w_gap = metrics["w_gap"]
+                w_min = metrics["w_min"]
+
+                if marker is not None:
+                    n_eff = min(n_raw, metrics["n_marker_max"])
+                    x_mk_base = x_left + (n_eff * w_tab)
+                    mk_items, mk_render_w = _measure_word_glyphs(
+                        marker, font, font_path_str, font_size, style, ink_color, injector, supersample
+                    )
+                    try:
+                        mk_font_w = float(font.getlength(marker)) if hasattr(font, "getlength") else 0.0
+                    except Exception:
+                        mk_font_w = 0.0
+                    eff_mk_w = max(mk_render_w, mk_font_w)
+                    x_txt_base = min(
+                        max(x_left + ((n_eff + 1) * w_tab), x_mk_base + eff_mk_w + w_gap),
+                        max(x_left + 16.0, x_right - w_min),
+                    )
+                    cont_units = max(0.0, (x_txt_base - x_left) / w_tab)
+                    return x_txt_base, x_mk_base, cont_units, metrics, mk_items, eff_mk_w
+
+                use_cont = li == 0 and safe_cont_indent > 0.0 and n_raw == 0
+                if use_cont:
+                    n_eff_cont = min(safe_cont_indent, float(metrics["n_text_max"]))
+                    x_txt_base = x_left + (n_eff_cont * w_tab)
+                    cont_units = n_eff_cont
+                else:
+                    n_eff = min(n_raw, metrics["n_text_max"])
+                    x_txt_base = x_left + (n_eff * w_tab)
+                    cont_units = float(n_eff)
+                return x_txt_base, None, cont_units, metrics, [], 0.0
+
+            first_reg = writable_regions[reg_idx]
+            x_text_base, x_marker_base, line_cont_units, metrics, mk_items, eff_mk_w = _compute_anchors_for_region(first_reg)
+
+            def _line_start_x(is_marker_line: bool) -> Tuple[float, Optional[float]]:
+                if is_marker_line and x_marker_base is not None:
+                    jitter_x = injector.indent_jitter_x() if hasattr(injector, "indent_jitter_x") else 0.0
+                    x_txt = max(x_marker_base + eff_mk_w + 2.0, min(x_text_base + jitter_x, metrics["x_right"] - 20.0))
+                    x_mk = max(2.0, x_marker_base + (jitter_x * 0.6))
+                    return x_txt, x_mk
+                if line_cont_units > 0.0 or x_marker_base is not None:
+                    jitter_x = injector.indent_jitter_x() if hasattr(injector, "indent_jitter_x") else 0.0
+                    return max(metrics["x_left"], min(x_text_base + jitter_x, metrics["x_right"] - 20.0)), None
+                base_off = injector.line_start_offset() if hasattr(injector, "line_start_offset") else 6.0
+                return base_off, None
+
+            x_body_start, x_marker_start = _line_start_x(marker is not None)
+            placed_words: List[Tuple[float, List[dict]]] = []
+            if marker is not None and x_marker_start is not None:
+                placed_words.append((x_marker_start, mk_items))
+            x_cursor = x_body_start
+            body_placed_on_line = False
+            tilt_ref = x_marker_start if x_marker_start is not None else (x_body_start if line_cont_units > 0.0 else 0.0)
 
             for word, w_start, _w_end in words:
                 if reg_idx >= avail_total:
-                    if norm_text[w_start:].strip():
+                    if _has_printable_text(norm_text[w_start:]):
                         split_idx = w_start
                         overflow_joiner = " "
+                        overflow_cont_indent = line_cont_units
                     break
 
                 region = writable_regions[reg_idx]
@@ -512,9 +683,10 @@ def render_text_with_overflow(
                     word, font, font_path_str, font_size, style, ink_color, injector, supersample
                 )
 
-                if not placed_words:
+                if not body_placed_on_line:
                     placed_words.append((x_cursor, items))
                     x_cursor += word_w
+                    body_placed_on_line = True
                 else:
                     chaos_scale = float(getattr(injector, "chaos", 1.0))
                     jitter = injector.rng.uniform(-w_var * 0.6, w_var * 1.1) * chaos_scale
@@ -525,21 +697,26 @@ def render_text_with_overflow(
                         x_cursor += word_w
                     else:
                         rendered, y_top = _compose_line_from_words(
-                            placed_words, region, font_size, ink_color, injector
+                            placed_words, region, font_size, ink_color, injector, tilt_ref_x=tilt_ref
                         )
                         results.append((region, rendered, y_top))
                         reg_idx += 1
 
                         if reg_idx >= avail_total:
-                            if norm_text[w_start:].strip():
+                            if _has_printable_text(norm_text[w_start:]):
                                 split_idx = w_start
                                 overflow_joiner = " "
+                                overflow_cont_indent = line_cont_units
                             placed_words = []
                             break
 
-                        x_cursor = injector.line_start_offset() if hasattr(injector, "line_start_offset") else 6.0
-                        placed_words = [(x_cursor, items)]
-                        x_cursor += word_w
+                        next_reg = writable_regions[reg_idx]
+                        x_text_base, x_marker_base, line_cont_units, metrics, _, eff_mk_w = _compute_anchors_for_region(next_reg)
+                        x_body_start, _ = _line_start_x(False)
+                        tilt_ref = x_body_start if (line_cont_units > 0.0 or x_marker_base is not None) else 0.0
+                        placed_words = [(x_body_start, items)]
+                        x_cursor = x_body_start + word_w
+                        body_placed_on_line = True
 
             if split_idx is not None:
                 break
@@ -547,7 +724,7 @@ def render_text_with_overflow(
             if placed_words and reg_idx < avail_total:
                 region = writable_regions[reg_idx]
                 rendered, y_top = _compose_line_from_words(
-                    placed_words, region, font_size, ink_color, injector
+                    placed_words, region, font_size, ink_color, injector, tilt_ref_x=tilt_ref
                 )
                 results.append((region, rendered, y_top))
                 reg_idx += 1
@@ -562,9 +739,10 @@ def render_text_with_overflow(
             overflow_text=overflow_override,
             overflow_joiner=overflow_joiner,
             lines_available=avail_total,
+            overflow_cont_indent=0.0,
         )
 
-    if split_idx is not None and norm_text[split_idx:].strip():
+    if split_idx is not None and _has_printable_text(norm_text[split_idx:]):
         fitted_raw = norm_text[:split_idx]
         fitted_txt = fitted_raw.rstrip(" \t") if overflow_joiner == " " else fitted_raw.rstrip("\n")
         overflow_txt = norm_text[split_idx:].lstrip()
@@ -574,6 +752,7 @@ def render_text_with_overflow(
             overflow_text=overflow_txt,
             overflow_joiner=overflow_joiner,
             lines_available=avail_total,
+            overflow_cont_indent=overflow_cont_indent if overflow_joiner == " " else 0.0,
         )
 
     return TextRenderSplit(
@@ -582,6 +761,7 @@ def render_text_with_overflow(
         overflow_text="",
         overflow_joiner=" ",
         lines_available=avail_total,
+        overflow_cont_indent=0.0,
     )
 
 

@@ -20,7 +20,7 @@ from paper_filter import apply_paper_filter, VALID_FILTERS, _safe_unit
 from line_detector import detect_lines, annotate_lines, LineRegion
 from style_manager import load_style
 from variation_injector import pick_filtered_seed
-from handwriting_engine import TextRenderSplit, render_text_with_overflow
+from handwriting_engine import TextRenderSplit, _has_printable_text, render_text_with_overflow
 from table_renderer import VALID_TABLE_BORDERS
 from composer import (
     ExportCancelledError,
@@ -39,7 +39,6 @@ _MAX_CACHE = 32
 _MAX_DISK_CACHE = 40
 _CANONICAL_SUPERSAMPLE = 3
 MAX_BATCH_PAGES = 25
-MAX_TEXT_CHARS = 15_000
 _MIN_HD_PAPER_DIM = 2400
 _MIN_HD_LINE_H = 50
 _MAX_HD_PAPER_DIM = 3200
@@ -184,7 +183,9 @@ def _cache_put(paper_id: str, entry: dict) -> None:
             _PAPER_CACHE.move_to_end(paper_id)
         _PAPER_CACHE[paper_id] = entry
         while len(_PAPER_CACHE) > _MAX_CACHE:
-            _PAPER_CACHE.popitem(last=False)
+            _, evicted = _PAPER_CACHE.popitem(last=False)
+            evicted.pop("_last_live_key", None)
+            evicted.pop("_last_live_split", None)
 
         # Simpan ke disk memakai format non-pickle yang aman (PNG + JSON)
         try:
@@ -331,17 +332,19 @@ def _get_or_render_canonical_split(
     ink_weight: str,
     clamped_chaos: float,
     table_border: str = "grid",
+    cont_indent: float = 0.0,
 ) -> TextRenderSplit:
     """
     Render tulisan pada koordinat kanonik `cached['line_regions']` dengan parameter
     tunggal agar ketebalan, variasi seed, wrapping, dan overflow split live preview == ekspor final 100%.
     """
-    safe_text = (text or "")[:MAX_TEXT_CHARS]
+    safe_text = str(text or "")
     norm_seed = int(seed) if seed is not None else None
     eff_border = table_border if table_border in VALID_TABLE_BORDERS else "grid"
+    eff_cont = round(max(0.0, min(float(cont_indent or 0.0), 6.0)), 4)
     line_regions = cached["line_regions"]
     avail_total = max(0, len(line_regions) - max(0, eff_start - 1))
-    render_key = (safe_text, style_name, ink_color_hex, norm_seed, eff_start, ink_weight, clamped_chaos, eff_border)
+    render_key = (safe_text, style_name, ink_color_hex, norm_seed, eff_start, ink_weight, clamped_chaos, eff_border, eff_cont)
     with _CACHE_LOCK:
         cached_hit = cached.get("_last_live_key") == render_key and cached.get("_last_live_split") is not None
         cached_split = cached["_last_live_split"] if cached_hit else None
@@ -349,7 +352,7 @@ def _get_or_render_canonical_split(
     if cached_hit:
         return cached_split
 
-    if safe_text.strip():
+    if _has_printable_text(safe_text):
         style = load_style(style_name)
         ink_color = _hex_to_rgb(ink_color_hex)
         split_res = render_text_with_overflow(
@@ -363,14 +366,14 @@ def _get_or_render_canonical_split(
             supersample=_CANONICAL_SUPERSAMPLE,
             chaos=clamped_chaos,
             table_border=eff_border,
+            cont_indent=eff_cont,
         )
     else:
-        split_res = TextRenderSplit([], safe_text.replace("\r\n", "\n"), "", " ", avail_total)
+        split_res = TextRenderSplit([], safe_text.replace("\r\n", "\n"), "", " ", avail_total, 0.0)
 
     with _CACHE_LOCK:
         cached["_last_live_key"] = render_key
         cached["_last_live_split"] = split_res
-        cached["_last_live_lines"] = split_res.rendered_lines
     return split_res
 
 
@@ -384,6 +387,7 @@ def _get_or_render_canonical_lines(
     ink_weight: str,
     clamped_chaos: float,
     table_border: str = "grid",
+    cont_indent: float = 0.0,
 ) -> list:
     return _get_or_render_canonical_split(
         cached=cached,
@@ -395,6 +399,7 @@ def _get_or_render_canonical_lines(
         ink_weight=ink_weight,
         clamped_chaos=clamped_chaos,
         table_border=table_border,
+        cont_indent=cont_indent,
     ).rendered_lines
 
 
@@ -416,6 +421,7 @@ def render_live(
     table_border: str = "grid",
     next_text: str = "",
     next_joiner: str = " ",
+    cont_indent: float = 0.0,
 ) -> dict:
     """Render live cepat menggunakan kanvas kanonik & cache baris tulisan (preview == export)."""
     cached = _cache_get(paper_id)
@@ -448,26 +454,21 @@ def render_live(
         ink_weight=ink_weight,
         clamped_chaos=clamped_chaos,
         table_border=eff_border,
+        cont_indent=cont_indent,
     )
 
     rendered_lines = split_res.rendered_lines
     fitted_text = split_res.fitted_text
     overflow_text = split_res.overflow_text
     overflow_joiner = split_res.overflow_joiner
+    overflow_cont_indent = float(getattr(split_res, "overflow_cont_indent", 0.0) or 0.0)
     pulled_remaining_next: Optional[str] = None
+    pulled_remaining_cont_indent: Optional[float] = None
 
-    if not overflow_text and next_text and next_text.strip():
+    if not overflow_text and _has_printable_text(next_text):
         next_norm = next_text.replace("\r\n", "\n").replace("\r", "\n").lstrip()
-        budget = max(0, MAX_TEXT_CHARS - len(text or "") - 2)
-        if len(next_norm) > budget and budget > 0:
-            cut = next_norm.rfind(" ", 0, budget + 1)
-            if cut <= 0:
-                cut = budget
-            cand_head = next_norm[:cut].rstrip()
-            cand_tail = next_norm[cut:].lstrip()
-        else:
-            cand_head = next_norm
-            cand_tail = ""
+        cand_head = next_norm
+        cand_tail = ""
 
         if cand_head:
             combined = _join_adjacent_page_texts(text, cand_head, next_joiner)
@@ -481,19 +482,23 @@ def render_live(
                 ink_weight=ink_weight,
                 clamped_chaos=clamped_chaos,
                 table_border=eff_border,
+                cont_indent=cont_indent,
             )
             base_len = len((text or "").replace("\r\n", "\n").rstrip())
             if len(pull_res.fitted_text) > base_len or (not (text or "").strip() and pull_res.fitted_text.strip()):
                 rendered_lines = pull_res.rendered_lines
                 fitted_text = pull_res.fitted_text
                 overflow_joiner = pull_res.overflow_joiner
+                overflow_cont_indent = float(getattr(pull_res, "overflow_cont_indent", 0.0) or 0.0)
                 if pull_res.overflow_text:
                     rem_sep = "\n" if pull_res.overflow_joiner == "\n" else " "
                     pulled_remaining_next = (
                         f"{pull_res.overflow_text}{rem_sep}{cand_tail}" if cand_tail else pull_res.overflow_text
                     )
+                    pulled_remaining_cont_indent = overflow_cont_indent
                 else:
                     pulled_remaining_next = cand_tail
+                    pulled_remaining_cont_indent = 0.0
 
     base_pil = cached.get("warped_pil")
     if base_pil is None:
@@ -520,7 +525,9 @@ def render_live(
         "fitted_text": fitted_text,
         "overflow_text": overflow_text,
         "overflow_joiner": overflow_joiner,
+        "overflow_cont_indent": overflow_cont_indent,
         "pulled_remaining_next": pulled_remaining_next,
+        "pulled_remaining_cont_indent": pulled_remaining_cont_indent,
         "paper_confidence": cached["paper_confidence"],
         "paper_method": cached["paper_method"],
         "style_used": style_name,
@@ -553,6 +560,7 @@ def _render_fullres_page_image(
     filter_saturation: float = 0.0,
     crop_paper: bool = True,
     table_border: str = "grid",
+    cont_indent: float = 0.0,
 ) -> dict:
     """Siapkan komposisi RGB resolusi penuh beserta metadata untuk satu halaman."""
     cached = _cache_get(paper_id) if paper_id else None
@@ -598,6 +606,7 @@ def _render_fullres_page_image(
         ink_weight=ink_weight,
         clamped_chaos=clamped_chaos,
         table_border=table_border,
+        cont_indent=cont_indent,
     )
 
     filtered_warped = apply_paper_filter(
@@ -650,6 +659,7 @@ def run(
     watermark: bool = False,
     crop_paper: bool = True,
     table_border: str = "grid",
+    cont_indent: float = 0.0,
     progress_cb: Optional[Callable[[dict], None]] = None,
 ) -> dict:
     """Export hasil full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
@@ -673,6 +683,7 @@ def run(
         filter_saturation=filter_saturation,
         crop_paper=bool(crop_paper),
         table_border=table_border,
+        cont_indent=cont_indent,
     )
     cached = page_data["cached"]
     line_regions = page_data["line_regions"]
@@ -766,7 +777,7 @@ def run_batch(
 
         page_data = _render_fullres_page_image(
             image_bytes=files_map.get(idx),
-            text=str(cfg.get("text") or "")[:MAX_TEXT_CHARS],
+            text=str(cfg.get("text") or ""),
             style_name=str(cfg.get("style_name") or "casual"),
             ink_color_hex=str(cfg.get("ink_color") or "#141450"),
             seed=seed_val,
@@ -783,6 +794,7 @@ def run_batch(
             filter_saturation=float(cfg.get("filter_saturation", 0.0)),
             crop_paper=crop_val,
             table_border=str(cfg.get("table_border") or "grid"),
+            cont_indent=float(cfg.get("cont_indent") or 0.0),
         )
         _emit_progress(
             progress_cb,

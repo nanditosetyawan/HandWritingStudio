@@ -215,7 +215,7 @@
             <div id="section-text" class="reveal-section hidden">
               <div class="field-group">
                 <div class="row-between">
-                  <label class="field-label" for="text-input">2. Teks <span id="live-label" class="live-label hidden">LIVE REALTIME</span></label>
+                  <label id="label-text-input" class="field-label" for="text-input">2. Teks <span id="live-label" class="live-label hidden">LIVE REALTIME</span></label>
                   <div class="text-head-actions">
                     <button
                       type="button"
@@ -232,13 +232,40 @@
                     <span class="hint" id="line-count">0 baris</span>
                   </div>
                 </div>
+                <div class="indent-touch-bar" id="indent-touch-bar-inline" role="toolbar" aria-label="Kontrol indentasi">
+                  <div class="indent-touch-group">
+                    <button type="button" class="indent-touch-btn" data-indent-target="inline" data-indent-action="outdent" title="Kurangi indentasi" aria-label="Kurangi indentasi (Outdent)">
+                      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                        <path d="M2.5 3.5h11M7.5 7h6M7.5 10.5h6M2.5 14h11M5 6.3L2.5 8.8 5 11.3" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </button>
+                    <button type="button" class="indent-touch-btn" data-indent-target="inline" data-indent-action="indent" title="Tambah indentasi" aria-label="Tambah indentasi (Indent)">
+                      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                        <path d="M2.5 3.5h11M7.5 7h6M7.5 10.5h6M2.5 14h11M2.5 6.3L5 8.8l-2.5 2.5" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </button>
+                    <button type="button" class="indent-touch-btn" data-indent-target="inline" data-indent-action="reset" title="Kembali ke margin kiri normal (Lv 0)" aria-label="Reset indentasi ke margin kiri normal (Level 0)">
+                      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                        <path d="M2.5 3v10M5.5 5h8M5.5 8.5h6M5.5 12h8" stroke-linecap="round" />
+                      </svg>
+                      <span>Lv 0</span>
+                    </button>
+                  </div>
+                  <span class="indent-level-tag" data-indent-level-tag>Lv 0</span>
+                </div>
                 <div class="textarea-wrap">
-                  <textarea
+                  <div
                     id="text-input"
-                    rows="6"
-                    maxlength="15000"
-                    placeholder="Ketik atau tempel teks/tabel dari ChatGPT &amp; Gemini — langsung muncul realtime di kertas..."
-                  ></textarea>
+                    class="hw-rich-editor hw-rich-editor--inline"
+                    contenteditable="true"
+                    role="textbox"
+                    aria-multiline="true"
+                    aria-labelledby="label-text-input"
+                    spellcheck="false"
+                    tabindex="0"
+                    data-placeholder="Ketik atau tempel teks/tabel dari ChatGPT &amp; Gemini — langsung muncul realtime di kertas..."
+                    data-empty="true"
+                  ></div>
                   <button
                     type="button"
                     id="btn-expand-text"
@@ -694,8 +721,8 @@
           <div class="guide-step" data-step="1">
             <span class="step-num">02</span>
             <div>
-              <h3>Ketik Langsung — Otomatis Muncul</h3>
-              <p>Setiap karakter yang Anda ketik langsung dirender mengikuti lengkungan garis kertas di panel kanan. Tekan <kbd>Enter</kbd> untuk ganti baris manual.</p>
+              <h3>Ketik Langsung — Mendukung Daftar &amp; Indentasi</h3>
+              <p>Tulisan langsung mengikuti garis kertas di kanan. Gunakan <kbd>Tab</kbd>/<kbd>Shift+Tab</kbd> (atau tombol indentasi sentuh di HP/tablet) untuk menjorokkan teks; tekan <kbd>Enter</kbd> dua kali untuk kembali ke margin kiri normal.</p>
             </div>
           </div>
 
@@ -1150,19 +1177,46 @@
       </div>
 
       <div class="text-editor-body">
-        <textarea
+        <div class="indent-touch-bar indent-touch-bar--modal" id="indent-touch-bar-popup" role="toolbar" aria-label="Kontrol indentasi">
+          <div class="indent-touch-group">
+            <button type="button" class="indent-touch-btn" data-indent-target="popup" data-indent-action="outdent" title="Kurangi indentasi" aria-label="Kurangi indentasi (Outdent)">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M2.5 3.5h11M7.5 7h6M7.5 10.5h6M2.5 14h11M5 6.3L2.5 8.8 5 11.3" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+            <button type="button" class="indent-touch-btn" data-indent-target="popup" data-indent-action="indent" title="Tambah indentasi" aria-label="Tambah indentasi (Indent)">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M2.5 3.5h11M7.5 7h6M7.5 10.5h6M2.5 14h11M2.5 6.3L5 8.8l-2.5 2.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+            <button type="button" class="indent-touch-btn" data-indent-target="popup" data-indent-action="reset" title="Kembali ke margin kiri normal (Lv 0)" aria-label="Reset indentasi ke margin kiri normal (Level 0)">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M2.5 3v10M5.5 5h8M5.5 8.5h6M5.5 12h8" stroke-linecap="round" />
+              </svg>
+              <span>Lv 0</span>
+            </button>
+          </div>
+          <span class="indent-level-tag" data-indent-level-tag>Lv 0</span>
+        </div>
+        <div
           id="text-editor-textarea"
-          class="text-editor-textarea"
-          maxlength="15000"
-          placeholder="Ketik atau tempel teks di sini — setiap perubahan langsung tersinkron ke kertas..."
-        ></textarea>
+          class="hw-rich-editor hw-rich-editor--popup text-editor-textarea"
+          contenteditable="true"
+          role="textbox"
+          aria-multiline="true"
+          aria-labelledby="text-editor-title"
+          spellcheck="false"
+          tabindex="0"
+          data-placeholder="Ketik atau tempel teks di sini — setiap perubahan langsung tersinkron ke kertas..."
+          data-empty="true"
+        ></div>
       </div>
 
       <div class="modal-footer text-editor-footer">
         <div class="text-editor-meta">
           <span id="text-editor-lines">0 baris</span>
           <span class="meta-dot" aria-hidden="true">·</span>
-          <span id="text-editor-chars" class="text-editor-chars">0 / 15.000 karakter</span>
+          <span id="text-editor-chars" class="text-editor-chars">0 karakter</span>
           <span id="text-editor-sync" class="editor-sync-badge hidden">
             <span class="spinner-sm" aria-hidden="true"></span>
             <span>Menyinkronkan...</span>
