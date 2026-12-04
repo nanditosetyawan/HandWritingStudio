@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=37" />
+  <link rel="stylesheet" href="/static/style.css?v=40" />
 </head>
 <body>
   <!-- Splash Loading Screen (Monochrome White & Black) -->
@@ -104,29 +104,56 @@
 
     <!-- Initial Centered Onboarding Drop Box -->
     <section id="onboarding-stage" class="onboarding-stage" aria-label="Unggah Kertas">
-      <div class="onboarding-card">
-        <button
-          type="button"
-          id="hero-dropzone"
-          class="hero-dropzone"
-          aria-label="Drop paper or upload here. Klik atau seret gambar kertas ke area ini."
-        >
-          <span class="hero-dropzone-sheen" aria-hidden="true"></span>
-          <svg class="hero-dropzone-outline" aria-hidden="true" focusable="false">
-            <rect class="hero-dropzone-rect" x="1.5" y="1.5" rx="11" ry="11" />
-          </svg>
-          <span class="hero-dropzone-inner">
-            <span class="hero-drop-icon" aria-hidden="true">
-              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="17 8 12 3 7 8" />
-                <line x1="12" y1="3" x2="12" y2="15" />
+      <div class="onboarding-shell">
+        <div class="onboarding-crown">
+          <div class="onboarding-folder-tab">
+            <span class="onboarding-tab-crown" aria-hidden="true"></span>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M9.5 1.8H4.2a1.4 1.4 0 0 0-1.4 1.4v9.6a1.4 1.4 0 0 0 1.4 1.4h7.6a1.4 1.4 0 0 0 1.4-1.4V5.5Z" />
+              <path d="M9.5 1.8v3.7h3.7" />
+              <path d="M5.2 8.2h5.6M5.2 10.8h4.2" />
+            </svg>
+            <h1 class="onboarding-tab-label">Upload Kertas</h1>
+          </div>
+
+          <div class="onboarding-tagline-tab">
+            <span class="onboarding-tab-crown onboarding-tab-crown--soft" aria-hidden="true"></span>
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M11.8 2.2 13.8 4.2 5.4 12.6 2.5 13.5 3.4 10.6Z" stroke-linejoin="round" />
+              <path d="M9.8 4.2 11.8 6.2" stroke-linecap="round" />
+            </svg>
+            <span class="onboarding-tagline-text">Tulis tangan di kertas asli</span>
+            <span class="onboarding-tagline-sep" aria-hidden="true"></span>
+            <span class="onboarding-tagline-spec">JPG · PNG</span>
+          </div>
+        </div>
+
+        <div class="onboarding-card">
+          <div class="onboarding-card-body">
+            <button
+              type="button"
+              id="hero-dropzone"
+              class="hero-dropzone"
+              aria-label="Drop paper or upload here. Klik atau seret gambar kertas ke area ini."
+            >
+              <span class="hero-dropzone-sheen" aria-hidden="true"></span>
+              <svg class="hero-dropzone-outline" aria-hidden="true" focusable="false">
+                <rect class="hero-dropzone-rect" x="1.5" y="1.5" rx="9.5" ry="9.5" />
               </svg>
-            </span>
-            <span class="hero-drop-title">Drop paper or upload here</span>
-            <span class="hero-drop-sub">Seret foto kertas ke area ini atau klik untuk memilih file (JPG / PNG)</span>
-          </span>
-        </button>
+              <span class="hero-dropzone-inner">
+                <span class="hero-drop-icon" aria-hidden="true">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="17 8 12 3 7 8" />
+                    <line x1="12" y1="3" x2="12" y2="15" />
+                  </svg>
+                </span>
+                <span class="hero-drop-title">Drop paper or upload here</span>
+                <span class="hero-drop-sub">Seret foto kertas ke area ini atau klik untuk memilih file</span>
+              </span>
+            </button>
+          </div>
+        </div>
       </div>
     </section>
 
