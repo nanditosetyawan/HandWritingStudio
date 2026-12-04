@@ -3753,6 +3753,23 @@ textarea {
     animation: loaderReducedPulse 1.6s ease-in-out infinite !important;
   }
 
+  .onboarding-card,
+  .hero-dropzone,
+  .hero-dropzone-sheen,
+  .hero-dropzone-rect,
+  .hero-drop-icon,
+  .upload-process-loader {
+    transition: none !important;
+    animation: none !important;
+  }
+
+  .hero-dropzone.is-dragover,
+  .hero-dropzone.is-dragover .hero-dropzone-sheen,
+  .hero-dropzone.is-dragover .hero-dropzone-rect,
+  .hero-dropzone.is-dragover .hero-drop-icon {
+    animation: none !important;
+  }
+
   .dl-prog-spinner,
   .dl-prog-fill,
   .dl-prog-fill::after {
@@ -4772,5 +4789,283 @@ textarea {
 
   .table-builder-body {
     padding: 12px 14px;
+  }
+}
+
+/* ── Initial Empty-State Centered Onboarding Drop Box ───────────────────────── */
+
+.container.is-onboarding {
+  min-height: calc(100dvh - 64px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: clamp(22px, 4vh, 44px);
+  padding-bottom: clamp(32px, 6vh, 56px);
+}
+
+.onboarding-stage {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.onboarding-card {
+  position: relative;
+  width: 100%;
+  max-width: 780px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: clamp(18px, 3vw, 28px);
+  box-shadow: 0 2px 14px rgba(0, 0, 0, 0.035);
+}
+
+/* Curved top black-to-grey gradated trim inspired by .folder-tab.active */
+.onboarding-card::before {
+  content: "";
+  position: absolute;
+  inset: -1px -1px auto -1px;
+  height: 22px;
+  border-radius: 16px 16px 0 0;
+  padding: 3.5px 1px 0 1px;
+  background:
+    linear-gradient(180deg, rgba(218, 220, 224, 0) 0%, rgba(218, 220, 224, 0) 18%, #dadce0 100%),
+    linear-gradient(90deg, #5f6368 0%, #202124 18%, #000000 50%, #202124 82%, #5f6368 100%);
+  -webkit-mask:
+    linear-gradient(#ffffff 0 0) content-box,
+    linear-gradient(#ffffff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#ffffff 0 0) content-box,
+    linear-gradient(#ffffff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.hero-dropzone {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: clamp(290px, 46vh, 430px);
+  padding: clamp(28px, 4.5vw, 52px) clamp(20px, 4vw, 40px);
+  border: none;
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  text-align: center;
+  cursor: pointer;
+  overflow: hidden;
+  transition:
+    background-color 0.22s ease,
+    color 0.22s ease,
+    transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.hero-dropzone > * {
+  pointer-events: none;
+}
+
+.hero-dropzone:hover {
+  background: #f1f3f4;
+}
+
+.hero-dropzone:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.hero-dropzone-outline {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  z-index: 1;
+}
+
+.hero-dropzone-rect {
+  width: calc(100% - 3px);
+  height: calc(100% - 3px);
+  fill: none;
+  stroke: #c4c7cc;
+  stroke-width: 1.6;
+  stroke-dasharray: 8 6;
+  transition: stroke 0.2s ease, stroke-width 0.2s ease;
+}
+
+.hero-dropzone:hover .hero-dropzone-rect {
+  stroke: #5f6368;
+}
+
+.hero-dropzone-sheen {
+  position: absolute;
+  inset: -20% -60%;
+  background: linear-gradient(
+    112deg,
+    transparent 34%,
+    rgba(255, 255, 255, 0.04) 44%,
+    rgba(255, 255, 255, 0.14) 50%,
+    rgba(255, 255, 255, 0.04) 56%,
+    transparent 66%
+  );
+  opacity: 0;
+  transform: translateX(-45%);
+  z-index: 1;
+}
+
+.hero-dropzone-inner {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  max-width: 460px;
+}
+
+.hero-drop-icon {
+  width: 54px;
+  height: 54px;
+  border-radius: 13px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 2px;
+  transition:
+    background-color 0.22s ease,
+    border-color 0.22s ease,
+    color 0.22s ease,
+    transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.hero-dropzone:hover .hero-drop-icon {
+  border-color: var(--border-strong);
+  transform: translateY(-2px);
+}
+
+.hero-drop-title {
+  display: block;
+  font-size: clamp(19px, 2.3vw, 23px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--text);
+  transition: color 0.2s ease;
+}
+
+.hero-drop-sub {
+  display: block;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  transition: color 0.2s ease;
+}
+
+/* Active monochrome drag-over color shift + motion */
+.hero-dropzone.is-dragover {
+  background: linear-gradient(125deg, #16181c 0%, #272b32 45%, #343840 55%, #181a1f 100%);
+  background-size: 230% 230%;
+  animation: heroDragBgSweep 2.2s ease-in-out infinite;
+  transform: scale(1.006);
+}
+
+.hero-dropzone.is-dragover .hero-dropzone-rect {
+  stroke: #f1f3f4;
+  stroke-width: 2;
+  stroke-dasharray: 10 7;
+  animation: heroDashMarch 0.72s linear infinite;
+}
+
+.hero-dropzone.is-dragover .hero-dropzone-sheen {
+  opacity: 1;
+  animation: heroDragSheenSweep 1.65s ease-in-out infinite;
+}
+
+.hero-dropzone.is-dragover .hero-drop-icon {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.45);
+  color: #ffffff;
+  animation: heroIconFloat 1.15s ease-in-out infinite;
+}
+
+.hero-dropzone.is-dragover .hero-drop-title {
+  color: #ffffff;
+}
+
+.hero-dropzone.is-dragover .hero-drop-sub {
+  color: #e8eaed;
+}
+
+.upload-process-loader.hidden .loader-ring-svg {
+  animation: none;
+}
+
+@keyframes heroDragBgSweep {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes heroDashMarch {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -34;
+  }
+}
+
+@keyframes heroDragSheenSweep {
+  0% {
+    transform: translateX(-55%);
+  }
+  100% {
+    transform: translateX(55%);
+  }
+}
+
+@keyframes heroIconFloat {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@media (max-width: 680px) {
+  .container.is-onboarding {
+    min-height: calc(100dvh - 58px);
+    padding: 18px 14px 28px;
+  }
+
+  .onboarding-card {
+    padding: 14px;
+    border-radius: 14px;
+  }
+
+  .onboarding-card::before {
+    border-radius: 14px 14px 0 0;
+  }
+
+  .hero-dropzone {
+    min-height: 264px;
+    padding: 26px 16px;
   }
 }

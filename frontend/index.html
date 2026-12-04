@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=36" />
+  <link rel="stylesheet" href="/static/style.css?v=37" />
 </head>
 <body>
   <!-- Splash Loading Screen (Monochrome White & Black) -->
@@ -37,6 +37,32 @@
       <div class="loader-wordmark">
         <span class="loader-title">HandWriting</span>
         <span class="loader-sub">Menyiapkan ruang kerja</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Paper Upload Processing Overlay (HW Mark) -->
+  <div id="upload-process-loader" class="page-loader upload-process-loader hidden" role="status" aria-live="polite" aria-label="Memproses kertas">
+    <div class="loader-stage">
+      <div class="loader-orbit">
+        <svg class="loader-ring-svg" width="60" height="60" viewBox="0 0 60 60" fill="none" aria-hidden="true">
+          <circle cx="30" cy="30" r="27" stroke="#e8eaed" stroke-width="2" />
+          <circle
+            class="loader-ring-arc"
+            cx="30"
+            cy="30"
+            r="27"
+            stroke="#202124"
+            stroke-width="2.5"
+            stroke-linecap="round"
+            stroke-dasharray="58 112"
+          />
+        </svg>
+        <span class="loader-core-mark" aria-hidden="true">HW</span>
+      </div>
+      <div class="loader-wordmark">
+        <span id="upload-process-title" class="loader-title">Memproses kertas</span>
+        <span id="upload-process-sub" class="loader-sub">Membaca gambar...</span>
       </div>
     </div>
   </div>
@@ -73,8 +99,38 @@
     </div>
   </header>
 
-  <main class="container">
-    <div class="grid">
+  <main id="main-container" class="container is-onboarding">
+    <input type="file" id="file-input" accept="image/*" hidden />
+
+    <!-- Initial Centered Onboarding Drop Box -->
+    <section id="onboarding-stage" class="onboarding-stage" aria-label="Unggah Kertas">
+      <div class="onboarding-card">
+        <button
+          type="button"
+          id="hero-dropzone"
+          class="hero-dropzone"
+          aria-label="Drop paper or upload here. Klik atau seret gambar kertas ke area ini."
+        >
+          <span class="hero-dropzone-sheen" aria-hidden="true"></span>
+          <svg class="hero-dropzone-outline" aria-hidden="true" focusable="false">
+            <rect class="hero-dropzone-rect" x="1.5" y="1.5" rx="11" ry="11" />
+          </svg>
+          <span class="hero-dropzone-inner">
+            <span class="hero-drop-icon" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="17 8 12 3 7 8" />
+                <line x1="12" y1="3" x2="12" y2="15" />
+              </svg>
+            </span>
+            <span class="hero-drop-title">Drop paper or upload here</span>
+            <span class="hero-drop-sub">Seret foto kertas ke area ini atau klik untuk memilih file (JPG / PNG)</span>
+          </span>
+        </button>
+      </div>
+    </section>
+
+    <div id="workspace-grid" class="grid hidden">
       <!-- Left: Controls -->
       <section class="panel controls">
         <div class="controls-header" role="tablist" aria-label="Mode Pengaturan Kertas">
@@ -136,7 +192,6 @@
             <div class="field-group">
               <label class="field-label">1. Gambar Kertas</label>
               <div id="dropzone" class="dropzone" tabindex="0">
-                <input type="file" id="file-input" accept="image/*" hidden />
                 <div class="dropzone-content" id="dropzone-content">
                   <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -1302,6 +1357,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=36"></script>
+  <script src="/static/app.js?v=37"></script>
 </body>
 </html>
