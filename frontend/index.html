@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=40" />
+  <link rel="stylesheet" href="/static/style.css?v=48" />
 </head>
 <body>
   <!-- Splash Loading Screen (Monochrome White & Black) -->
@@ -428,7 +428,7 @@
                         <input type="color" id="ink-picker" value="#141450" title="Pilih warna custom" />
                       </div>
                     </div>
-                    <div>
+                    <div id="seed-field-wrap">
                       <label class="field-label" for="seed-input">Seed Variasi</label>
                       <div class="seed-row">
                         <input type="number" id="seed-input" placeholder="Acak" />
@@ -1162,14 +1162,43 @@
       </div>
 
       <div class="more-fonts-body" id="more-fonts-body">
+        <!-- Seksi Font Tulisan Tangan Pribadi -->
+        <div class="custom-fonts-section" id="custom-fonts-section">
+          <div class="custom-fonts-head">
+            <div class="custom-fonts-title-wrap">
+              <span class="custom-fonts-kicker">Font Tulisan Saya</span>
+              <span class="custom-fonts-count" id="custom-fonts-count">0</span>
+            </div>
+            <button
+              type="button"
+              id="btn-open-custom-font-creator"
+              class="btn-create-custom-font"
+              title="Buat font pribadi dari foto tulisan tangan di kertas putih"
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M8 3v10M3 8h10" stroke-linecap="round" />
+              </svg>
+              <span>Buat Font Saya</span>
+            </button>
+          </div>
+          <div class="custom-fonts-list" id="custom-fonts-list">
+            <p class="custom-fonts-empty">Belum ada font pribadi. Klik "+ Buat Font Saya" untuk membuatnya dari foto tulisan tanganmu.</p>
+          </div>
+        </div>
+
+        <div class="more-fonts-divider">
+          <span>Font Koleksi</span>
+        </div>
+
         <div class="style-grid more-fonts-grid" id="more-styles-grid">
-          <!-- Diisi otomatis dari /api/styles (category === 'more') -->
+          <!-- Diisi otomatis dari /api/styles (category === 'more' bawaan) -->
         </div>
       </div>
 
       <div class="modal-footer about-footer">
-        <span class="modal-foot-note">Geser bilah judul ke kiri atau kanan untuk melihat hasil di sisi kanan · <kbd class="inline-kbd">Esc</kbd> untuk tutup</span>
+        <span class="modal-foot-note">Geser bilah judul atau tarik tepi jendela untuk ubah ukuran · <kbd class="inline-kbd">Esc</kbd> untuk tutup</span>
       </div>
+      <span class="win-resize-grip" aria-hidden="true"></span>
     </div>
   </div>
 
@@ -1384,6 +1413,230 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=37"></script>
+  <!-- Modal Pembuat Font Tulisan Tangan Pribadi (Custom Handwriting Font Generator) -->
+  <div id="custom-font-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cf-modal-title">
+    <div class="modal-card custom-font-modal-card" id="custom-font-modal-card">
+      <div class="modal-header">
+        <div>
+          <span class="modal-kicker">CUSTOM HANDWRITING FONT</span>
+          <h2 id="cf-modal-title">Buat Font Tulisan Tangan</h2>
+          <p class="cf-header-sub">Ubah foto tulisan tanganmu di kertas putih menjadi font lokal langsung di editor ini.</p>
+        </div>
+        <button type="button" id="cf-btn-close" class="modal-close" aria-label="Tutup pembuat font">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Stepper Indikator -->
+      <div class="cf-stepper" id="cf-stepper" aria-label="Tahapan pembuatan font">
+        <span class="cf-step-pill is-active" data-cf-step-ind="upload">1. Panduan &amp; Foto</span>
+        <span class="cf-step-pill" data-cf-step-ind="review">2. Review Karakter</span>
+        <span class="cf-step-pill" data-cf-step-ind="done">3. Selesai &amp; Pakai</span>
+      </div>
+
+      <div class="cf-modal-body" id="cf-modal-body">
+        <!-- Banner error ramah pengguna -->
+        <div id="cf-error-banner" class="cf-alert cf-alert--error hidden" role="alert"></div>
+
+        <!-- STEP 1: Setup & Upload -->
+        <div id="cf-step-upload" class="cf-panel">
+          <div class="cf-form-row">
+            <div class="cf-field">
+              <label class="field-label" for="cf-font-name">Nama Font</label>
+              <input
+                type="text"
+                id="cf-font-name"
+                class="cf-text-input"
+                maxlength="48"
+                value="Tulisan Tanganku"
+                placeholder="Contoh: Catatan Rapi"
+              />
+            </div>
+
+            <div class="cf-field">
+              <span class="field-label">Mode Alfabet</span>
+              <div class="pill-group cf-charset-group" id="cf-charset-group" role="group" aria-label="Pilih mode alfabet">
+                <button type="button" class="pill active" data-charset="basic_latin">Kapital + Kecil (52)</button>
+                <button type="button" class="pill" data-charset="lowercase">Huruf Kecil (26)</button>
+                <button type="button" class="pill" data-charset="uppercase">Kapital (26)</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="cf-guide-box">
+            <div class="cf-guide-head">
+              <span class="cf-guide-title">Panduan Menulis di Kertas Putih Polos (Tanpa Template Cetak)</span>
+              <span class="cf-guide-badge" id="cf-target-count-badge">52 karakter</span>
+            </div>
+            <p class="cf-guide-desc">
+              Gunakan kertas putih polos dan pena hitam atau warna gelap. Tulis setiap huruf satu per satu, jangan saling menyambungkan. Mulai dari kiri ke kanan. Jika ruang di baris tersebut habis, lanjutkan huruf berikutnya di awal baris bawah. Jangan mengulang alfabet. Sisakan jarak yang jelas antarhuruf dan antarbaris. Pastikan seluruh tulisan terlihat saat difoto.
+            </p>
+            <div class="cf-guide-rows" id="cf-guide-rows" aria-label="Contoh urutan susunan huruf"></div>
+            <p class="cf-guide-note">
+              Jumlah huruf per baris bebas (misal 8, 10, atau 12 huruf), yang penting urutannya berlanjut dari atas ke bawah dan kiri ke kanan. Angka serta tanda baca akan memakai gaya pelengkap otomatis saat dicetak di kertas.
+            </p>
+          </div>
+
+          <div class="cf-upload-zone-wrap">
+            <input type="file" id="cf-photo-input" accept="image/jpeg,image/png" hidden />
+            <button type="button" id="cf-dropzone" class="cf-dropzone" aria-label="Pilih atau seret foto tulisan tangan JPG atau PNG">
+              <span class="cf-drop-icon" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="17 8 12 3 7 8" />
+                  <line x1="12" y1="3" x2="12" y2="15" />
+                </svg>
+              </span>
+              <span class="cf-drop-title">Pilih atau seret foto tulisan tangan (JPG / PNG)</span>
+              <span class="cf-drop-sub">Foto tegak dari atas, tajam, pencahayaan rata, maks. 15 MB</span>
+            </button>
+
+            <div id="cf-photo-preview-wrap" class="cf-photo-preview-wrap hidden">
+              <img id="cf-photo-preview-img" class="cf-photo-preview-img" alt="Pratinjau foto tulisan tangan" />
+              <div class="cf-photo-preview-meta">
+                <span id="cf-photo-file-name" class="cf-photo-file-name"></span>
+                <span id="cf-photo-file-meta" class="cf-photo-file-size"></span>
+                <button type="button" id="cf-btn-change-photo" class="btn-outline btn-sm">Ganti Foto</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 2: Processing (Orbit HW) -->
+        <div id="cf-step-processing" class="cf-panel cf-processing-panel hidden" role="status" aria-live="polite">
+          <div class="loader-orbit">
+            <svg class="loader-ring-svg" width="60" height="60" viewBox="0 0 60 60" fill="none" aria-hidden="true">
+              <circle cx="30" cy="30" r="27" stroke="#e8eaed" stroke-width="2" />
+              <circle class="loader-ring-arc" cx="30" cy="30" r="27" stroke="#202124" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="58 112" />
+            </svg>
+            <span class="loader-core-mark" aria-hidden="true">HW</span>
+          </div>
+          <h3 id="cf-processing-title" class="cf-processing-title">Memproses foto tulisan tangan</h3>
+          <p id="cf-processing-msg" class="cf-processing-msg">Mengunggah foto dan memisahkan karakter...</p>
+          <ol class="cf-stage-list" id="cf-stage-list">
+            <li data-stage="upload">Unggah foto ke penyimpanan lokal</li>
+            <li data-stage="segmentation">Deteksi potongan karakter</li>
+            <li data-stage="review">Menyiapkan halaman review karakter</li>
+            <li data-stage="build">Membangun file font (TTF, WOFF, WOFF2)</li>
+            <li data-stage="completed">Menyimpan ke pustaka font lokal</li>
+          </ol>
+        </div>
+
+        <!-- STEP 3: Review & Koreksi Karakter -->
+        <div id="cf-step-review" class="cf-panel hidden">
+          <div class="cf-review-summary">
+            <div class="cf-stat-chips">
+              <span class="cf-stat-chip">Target: <strong id="cf-stat-expected">52</strong></span>
+              <span class="cf-stat-chip">Terdeteksi: <strong id="cf-stat-detected">0</strong></span>
+              <span class="cf-stat-chip">Aktif: <strong id="cf-stat-active">0</strong></span>
+            </div>
+            <span id="cf-review-status-pill" class="cf-status-pill">Perlu Review</span>
+          </div>
+
+          <div id="cf-review-errors" class="cf-alert cf-alert--warn hidden"></div>
+
+          <details class="cf-contact-details" open>
+            <summary class="cf-contact-summary">
+              <span>Lihat Contact Sheet (Foto Bernomor)</span>
+              <span class="cf-contact-hint">Cocokkan nomor kotak merah dengan potongan di bawah</span>
+            </summary>
+            <div class="cf-contact-wrap">
+              <img id="cf-contact-img" class="cf-contact-img" alt="Contact sheet deteksi huruf bernomor" />
+            </div>
+          </details>
+
+          <div class="cf-review-toolbar">
+            <div class="cf-review-tools-left">
+              <div class="cf-merge-control" title="Atur toleransi penyatuan otomatis untuk coretan huruf yang agak terputus alami (mis. k, H, G, titik i/j)">
+                <span class="cf-merge-label">Coretan putus</span>
+                <div class="pill-group cf-merge-pills" id="cf-merge-level-group" role="group" aria-label="Toleransi coretan huruf terputus">
+                  <button type="button" class="pill" data-merge-level="strict">Ketat</button>
+                  <button type="button" class="pill active" data-merge-level="normal">Normal</button>
+                  <button type="button" class="pill" data-merge-level="loose">Longgar</button>
+                </div>
+              </div>
+              <button type="button" id="cf-btn-autoshift" class="btn-outline btn-sm" title="Isi ulang urutan label sesuai potongan yang aktif">
+                Geser Ulang Urutan
+              </button>
+              <button type="button" id="cf-btn-reset-labels" class="btn-outline btn-sm" title="Aktifkan semua potongan dan kembalikan label awal">
+                Reset Label
+              </button>
+              <button type="button" id="cf-btn-filter-issues" class="btn-outline btn-sm" aria-pressed="false">
+                Hanya yang Bermasalah
+              </button>
+            </div>
+            <label class="cf-auto-shift-check" for="cf-chk-autoshift">
+              <input type="checkbox" id="cf-chk-autoshift" checked />
+              <span>Geser otomatis saat abaikan</span>
+            </label>
+          </div>
+
+          <div class="cf-review-grid" id="cf-review-grid" aria-label="Daftar potongan huruf untuk diperiksa"></div>
+        </div>
+
+        <!-- STEP 4: Selesai & Preview -->
+        <div id="cf-step-done" class="cf-panel hidden">
+          <div class="cf-done-hero">
+            <div>
+              <span class="cf-done-kicker">FONT SIAP DIPAKAI</span>
+              <h3 id="cf-done-name" class="cf-done-name">Tulisan Tanganku</h3>
+              <p id="cf-done-meta" class="cf-done-meta">52 huruf berhasil dibuat · Format TTF, WOFF, WOFF2</p>
+            </div>
+            <div class="cf-done-downloads">
+              <a id="cf-link-dl-ttf" class="btn-outline btn-sm" href="#" download>Download TTF</a>
+              <a id="cf-link-dl-woff" class="btn-outline btn-sm" href="#" download>Download WOFF</a>
+              <a id="cf-link-dl-woff2" class="btn-outline btn-sm" href="#" download>Download WOFF2</a>
+            </div>
+          </div>
+
+          <div class="cf-live-preview-box">
+            <label class="field-label" for="cf-live-sample-input">Uji Coba Ketik dengan Font Barumu</label>
+            <input
+              type="text"
+              id="cf-live-sample-input"
+              class="cf-live-sample-input"
+              value="Halo dunia, ini tulisan tangan asliku di HandWriting."
+              aria-label="Pratinjau teks langsung dengan font baru"
+            />
+            <div id="cf-live-sample-render" class="cf-live-sample-render">
+              Halo dunia, ini tulisan tangan asliku di HandWriting.
+            </div>
+          </div>
+
+          <div class="cf-preview-tabs-row">
+            <div class="pill-group" id="cf-done-preview-tabs">
+              <button type="button" class="pill active" data-done-view="preview">Preview Kalimat</button>
+              <button type="button" class="pill" data-done-view="glyphs">Lembar Semua Huruf</button>
+            </div>
+            <span class="cf-done-fallback-note">Angka &amp; tanda baca otomatis memakai gaya pelengkap saat dicetak ke kertas.</span>
+          </div>
+
+          <div class="cf-done-img-wrap">
+            <img id="cf-done-preview-img" class="cf-done-img" alt="Pratinjau font tulisan tangan" />
+            <img id="cf-done-glyphs-img" class="cf-done-img hidden" alt="Lembar seluruh huruf yang dibuat" />
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer cf-modal-footer">
+        <div class="cf-footer-left" id="cf-footer-left">
+          <button type="button" id="cf-btn-cancel" class="btn-outline">Batal</button>
+          <button type="button" id="cf-btn-reupload" class="btn-outline hidden">Upload Foto Ulang</button>
+          <button type="button" id="cf-btn-back-library" class="btn-outline hidden">Kembali ke Daftar Font</button>
+        </div>
+        <div class="cf-footer-right" id="cf-footer-right">
+          <button type="button" id="cf-btn-analyze" class="btn-primary modal-cta" disabled>Analisis Tulisan</button>
+          <button type="button" id="cf-btn-generate" class="btn-primary modal-cta hidden" disabled>Buat Font</button>
+          <button type="button" id="cf-btn-use-editor" class="btn-primary modal-cta hidden">Gunakan di Editor</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=49"></script>
+  <script src="/static/custom-fonts.js?v=46"></script>
 </body>
 </html>

@@ -389,6 +389,15 @@ function syncStyleSelectionUI(page = getActivePage()) {
       c.classList.toggle("active", c.dataset.style === activeStyle);
     });
   }
+
+  const customList = document.getElementById("custom-fonts-list");
+  if (customList) {
+    customList.querySelectorAll(".custom-font-card[data-style]").forEach((c) => {
+      c.classList.toggle("active", c.dataset.style === activeStyle);
+    });
+  }
+
+  if (page === getActivePage()) updateChaosUI();
 }
 
 function renderStyleSkeletons(count = 6) {
@@ -421,13 +430,17 @@ async function loadStyles() {
 
     const primaryStyles = styles.filter((s) => s.category !== "more");
     const moreStyles = styles.filter((s) => s.category === "more");
+    const builtInMoreStyles = moreStyles.filter((s) => !s.is_custom);
+    const customMoreStyles = moreStyles.filter((s) => Boolean(s.is_custom));
 
     if (styles.length > 0) {
       state.defaultStyleName = (primaryStyles[0] || styles[0]).id;
-      const curPage = getActivePage();
-      if (!styles.some((s) => s.id === curPage.styleName)) {
-        curPage.styleName = state.defaultStyleName;
-      }
+      const validIds = new Set(styles.map((s) => s.id));
+      state.pages.forEach((p) => {
+        if (!validIds.has(p.styleName)) {
+          p.styleName = state.defaultStyleName;
+        }
+      });
     }
 
     els.styleGrid.innerHTML = "";
@@ -436,7 +449,7 @@ async function loadStyles() {
       els.styleGrid.appendChild(card);
     });
 
-    // Kotak kanan 'More' -> membuka floating window font dari folder fonts/More
+    // Kotak kanan 'More' -> membuka floating window font dari folder fonts/More & Font Saya
     const moreBtn = document.createElement("button");
     moreBtn.type = "button";
     moreBtn.id = "btn-more-styles";
@@ -455,10 +468,14 @@ async function loadStyles() {
 
     if (els.moreFontsGrid) {
       els.moreFontsGrid.innerHTML = "";
-      moreStyles.forEach((s) => {
+      builtInMoreStyles.forEach((s) => {
         const card = createStyleCardEl(s, () => selectStyleForActivePage(s.id));
         els.moreFontsGrid.appendChild(card);
       });
+    }
+
+    if (window.HWCustomFonts && typeof window.HWCustomFonts.renderLibrary === "function") {
+      window.HWCustomFonts.renderLibrary(customMoreStyles);
     }
 
     syncStyleSelectionUI(getActivePage());
@@ -808,6 +825,42 @@ function updateButtons() {
   els.btnDownload.disabled = state.pages.length > 1 ? !readyMulti : !readySingle;
 }
 
+const CUSTOM_FONT_LOCK_MSG = "Tidak dapat dipakai karena jenis font buatan sendiri";
+
+function isCustomStyleActive(page = getActivePage()) {
+  if (!page) return false;
+  const s = (state.stylesAll || []).find((x) => x.id === page.styleName);
+  return Boolean(s && s.is_custom);
+}
+
+function applyCustomFontLockUI(page = getActivePage()) {
+  if (!page) return;
+  const custom = isCustomStyleActive(page);
+  const styleLocked = isStyleLockedForPage(page);
+  [document.getElementById("seed-field-wrap"), els.chaosBox].forEach((box) => {
+    if (!box) return;
+    box.classList.toggle("is-custom-locked", custom);
+    if (custom) {
+      box.title = CUSTOM_FONT_LOCK_MSG;
+      box.dataset.customLockTip = CUSTOM_FONT_LOCK_MSG;
+      box.setAttribute("aria-disabled", "true");
+    } else {
+      box.removeAttribute("title");
+      delete box.dataset.customLockTip;
+      box.removeAttribute("aria-disabled");
+    }
+  });
+  els.seedInput.disabled = custom || styleLocked;
+  els.btnRandomSeed.disabled = custom || styleLocked;
+  els.btnChaosAuto.disabled = custom || styleLocked;
+  if (custom) {
+    els.chaosSlider.disabled = true;
+    els.chaosSliderWrap.classList.add("disabled");
+    els.chaosValueBadge.textContent = "Nonaktif";
+    els.chaosValueBadge.classList.remove("manual");
+  }
+}
+
 function updateChaosUI() {
   const page = getActivePage();
   const styleLocked = isStyleLockedForPage(page);
@@ -837,6 +890,7 @@ function updateChaosUI() {
     els.chaosValueBadge.textContent = `${page.chaosSliderVal}% · ${tag}`;
     els.chaosValueBadge.classList.add("manual");
   }
+  applyCustomFontLockUI(page);
 }
 
 const FILTER_LABELS = {
@@ -989,6 +1043,13 @@ function updateSyncLockUI(page = getActivePage()) {
     els.moreFontsGrid.classList.toggle("is-sync-locked", styleLocked);
     els.moreFontsGrid.querySelectorAll("button").forEach((b) => {
       b.disabled = styleLocked;
+    });
+  }
+  const customList = document.getElementById("custom-fonts-list");
+  if (customList) {
+    customList.querySelectorAll(".custom-font-select-btn").forEach((b) => {
+      b.disabled = styleLocked;
+      b.classList.toggle("is-sync-locked", styleLocked);
     });
   }
 
@@ -2852,7 +2913,9 @@ async function flushLiveRenderForPage(pageId) {
         latest.previews.result = `data:image/jpeg;base64,${data.preview_b64}`;
         latest.activeTab = "result";
 
-        const chaosLabel = latest.chaosAuto ? "Auto" : `${Math.round(latest.chaos * 100)}%`;
+        const modeLabel = isCustomStyleActive(latest)
+          ? "Asli (Font Sendiri)"
+          : `Acak ${latest.chaosAuto ? "Auto" : `${Math.round(latest.chaos * 100)}%`}`;
         const f = latest.filter;
         const filterInfo =
           f.paperFilter !== "none"
@@ -2863,7 +2926,7 @@ async function flushLiveRenderForPage(pageId) {
         latest.stats = {
           linesText: `Baris: ${data.lines_filled} / ${data.lines_detected}`,
           confText: `${(data.paper_method || "cv").toUpperCase()} · ${Math.round(data.paper_confidence * 100)}%`,
-          styleText: `Style: ${state.styleNameById[data.style_used] || data.style_used} · ${data.ink_weight || latest.inkWeight} · Acak ${chaosLabel}${filterInfo}`,
+          styleText: `Style: ${state.styleNameById[data.style_used] || data.style_used} · ${data.ink_weight || latest.inkWeight} · ${modeLabel}${filterInfo}`,
         };
 
         handleRenderLiveFlowResult(latest, reqText, reqGen, data);
@@ -5893,7 +5956,7 @@ els.inkPicker.addEventListener("input", (e) => {
 
 els.seedInput.addEventListener("input", () => {
   const page = getActivePage();
-  if (isStyleLockedForPage(page)) return;
+  if (isStyleLockedForPage(page) || isCustomStyleActive(page)) return;
   page.seedInput = els.seedInput.value;
   if (page.seedInput.trim() === "") {
     page.implicitSeed = Math.floor(Math.random() * 999999);
@@ -5905,7 +5968,7 @@ let randomSeedInFlight = false;
 
 els.btnRandomSeed.addEventListener("click", async () => {
   const page = getActivePage();
-  if (isStyleLockedForPage(page)) return;
+  if (isStyleLockedForPage(page) || isCustomStyleActive(page)) return;
   const pageId = page.id;
   if (page.chaosAuto) {
     const newSeed = String(Math.floor(Math.random() * 999999));
@@ -5944,13 +6007,13 @@ els.btnRandomSeed.addEventListener("click", async () => {
   } finally {
     randomSeedInFlight = false;
     setButtonLoading(els.btnRandomSeed, false);
-    els.btnRandomSeed.disabled = isStyleLockedForPage(getActivePage());
+    els.btnRandomSeed.disabled = isStyleLockedForPage(getActivePage()) || isCustomStyleActive(getActivePage());
   }
 });
 
 els.btnChaosAuto.addEventListener("click", () => {
   const page = getActivePage();
-  if (isStyleLockedForPage(page)) return;
+  if (isStyleLockedForPage(page) || isCustomStyleActive(page)) return;
   page.chaosAuto = !page.chaosAuto;
   updateChaosUI();
   onPagePropertyEdited("style", page, 0);
@@ -5958,7 +6021,7 @@ els.btnChaosAuto.addEventListener("click", () => {
 
 els.chaosSlider.addEventListener("input", () => {
   const page = getActivePage();
-  if (page.chaosAuto || isStyleLockedForPage(page)) return;
+  if (page.chaosAuto || isStyleLockedForPage(page) || isCustomStyleActive(page)) return;
   page.chaosSliderVal = Number(els.chaosSlider.value);
   updateChaosUI();
   onPagePropertyEdited("style", page, 35);
@@ -6185,9 +6248,11 @@ if (els.macBtnMax && els.aboutModalCard) {
   });
 }
 
-// ── Modal More Fonts (macOS Floating & Draggable Window) ─────────────────────
+// ── Modal More Fonts (macOS Floating, Draggable & 8-Way Resizable Window) ────
 
 let moreFontsHasCustomPos = false;
+const MORE_FONTS_MIN_W = 340;
+const MORE_FONTS_MIN_H = 260;
 
 function clampMoreFontsWindow() {
   if (!els.moreFontsCard) return;
@@ -6196,8 +6261,24 @@ function clampMoreFontsWindow() {
   if (rect.width === 0 || rect.height === 0) return;
 
   const pad = 8;
-  const maxX = Math.max(pad, window.innerWidth - rect.width - pad);
-  const maxY = Math.max(pad, window.innerHeight - rect.height - pad);
+  const maxAvailW = Math.max(260, window.innerWidth - pad * 2);
+  const maxAvailH = Math.max(220, window.innerHeight - pad * 2);
+  const effMinW = Math.min(MORE_FONTS_MIN_W, maxAvailW);
+  const effMinH = Math.min(MORE_FONTS_MIN_H, maxAvailH);
+
+  let width = rect.width;
+  let height = rect.height;
+  if (card.style.width) {
+    width = Math.min(Math.max(effMinW, width), maxAvailW);
+    card.style.width = `${Math.round(width)}px`;
+  }
+  if (card.style.height) {
+    height = Math.min(Math.max(effMinH, height), maxAvailH);
+    card.style.height = `${Math.round(height)}px`;
+  }
+
+  const maxX = Math.max(pad, window.innerWidth - width - pad);
+  const maxY = Math.max(pad, window.innerHeight - height - pad);
   const curLeft = parseFloat(card.style.left);
   const curTop = parseFloat(card.style.top);
 
@@ -6237,25 +6318,95 @@ if (els.moreFontsBtnClose) {
 }
 if (els.moreFontsBtnMin && els.moreFontsCard) {
   els.moreFontsBtnMin.addEventListener("click", () => {
+    els.moreFontsCard.style.height = "";
+    els.moreFontsCard.classList.remove("is-expanded");
     els.moreFontsCard.classList.toggle("is-compact");
-    requestAnimationFrame(clampMoreFontsWindow);
+    setTimeout(clampMoreFontsWindow, 240);
   });
 }
 if (els.moreFontsBtnMax && els.moreFontsCard) {
   els.moreFontsBtnMax.addEventListener("click", () => {
+    els.moreFontsCard.style.width = "";
+    els.moreFontsCard.style.height = "";
+    els.moreFontsCard.classList.remove("is-compact");
     els.moreFontsCard.classList.toggle("is-expanded");
     setTimeout(clampMoreFontsWindow, 240);
   });
 }
 
 if (els.moreFontsTitlebar && els.moreFontsCard) {
-  let dragState = null;
+  const card = els.moreFontsCard;
+  const CURSOR_MAP = {
+    nw: "nwse-resize",
+    se: "nwse-resize",
+    ne: "nesw-resize",
+    sw: "nesw-resize",
+    n: "ns-resize",
+    s: "ns-resize",
+    e: "ew-resize",
+    w: "ew-resize",
+  };
 
-  els.moreFontsTitlebar.addEventListener("pointerdown", (e) => {
+  function detectMoreFontsResizeDirs(e) {
+    if (e.target && e.target.closest && e.target.closest(".win-resize-grip")) return "se";
+    if (e.target && e.target.closest && e.target.closest(".mac-dot")) return "";
+    const rect = card.getBoundingClientRect();
+    if (
+      e.clientX < rect.left - 4 ||
+      e.clientX > rect.right + 4 ||
+      e.clientY < rect.top - 4 ||
+      e.clientY > rect.bottom + 4
+    ) {
+      return "";
+    }
+    if (e.clientX >= rect.right - 20 && e.clientY >= rect.bottom - 20) return "se";
+    const edge = 8;
+    const nearN = e.clientY <= rect.top + edge;
+    const nearS = e.clientY >= rect.bottom - edge;
+    const nearW = e.clientX <= rect.left + edge;
+    const nearE = e.clientX >= rect.right - edge;
+    return (nearN ? "n" : nearS ? "s" : "") + (nearW ? "w" : nearE ? "e" : "");
+  }
+
+  let dragState = null;
+  let resizeState = null;
+
+  card.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
+    const dirs = detectMoreFontsResizeDirs(e);
+    if (dirs) {
+      const rect = card.getBoundingClientRect();
+      card.classList.remove("is-compact", "is-expanded");
+      card.style.left = `${Math.round(rect.left)}px`;
+      card.style.top = `${Math.round(rect.top)}px`;
+      card.style.width = `${Math.round(rect.width)}px`;
+      card.style.height = `${Math.round(rect.height)}px`;
+      card.classList.add("is-resizing");
+
+      resizeState = {
+        pointerId: e.pointerId,
+        dirs,
+        startX: e.clientX,
+        startY: e.clientY,
+        originLeft: rect.left,
+        originTop: rect.top,
+        originRight: rect.right,
+        originBottom: rect.bottom,
+        originW: rect.width,
+        originH: rect.height,
+      };
+      try {
+        card.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      e.preventDefault();
+      return;
+    }
+
+    if (!els.moreFontsTitlebar.contains(e.target)) return;
     if (e.target.closest(".mac-dot")) return;
 
-    const card = els.moreFontsCard;
     const rect = card.getBoundingClientRect();
     card.style.left = `${Math.round(rect.left)}px`;
     card.style.top = `${Math.round(rect.top)}px`;
@@ -6272,38 +6423,94 @@ if (els.moreFontsTitlebar && els.moreFontsCard) {
     };
 
     try {
-      els.moreFontsTitlebar.setPointerCapture(e.pointerId);
+      card.setPointerCapture(e.pointerId);
     } catch {
       /* ignore */
     }
     e.preventDefault();
   });
 
-  els.moreFontsTitlebar.addEventListener("pointermove", (e) => {
-    if (!dragState || e.pointerId !== dragState.pointerId) return;
-    const pad = 8;
-    const maxX = Math.max(pad, window.innerWidth - dragState.width - pad);
-    const maxY = Math.max(pad, window.innerHeight - dragState.height - pad);
-    const nextX = Math.min(Math.max(pad, dragState.originLeft + (e.clientX - dragState.startX)), maxX);
-    const nextY = Math.min(Math.max(pad, dragState.originTop + (e.clientY - dragState.startY)), maxY);
-    els.moreFontsCard.style.left = `${Math.round(nextX)}px`;
-    els.moreFontsCard.style.top = `${Math.round(nextY)}px`;
-    moreFontsHasCustomPos = true;
+  card.addEventListener("pointermove", (e) => {
+    if (resizeState && e.pointerId === resizeState.pointerId) {
+      const pad = 8;
+      const effMinW = Math.min(MORE_FONTS_MIN_W, window.innerWidth - pad * 2);
+      const effMinH = Math.min(MORE_FONTS_MIN_H, window.innerHeight - pad * 2);
+      const dx = e.clientX - resizeState.startX;
+      const dy = e.clientY - resizeState.startY;
+      const dirs = resizeState.dirs;
+
+      let left = resizeState.originLeft;
+      let top = resizeState.originTop;
+      let w = resizeState.originW;
+      let h = resizeState.originH;
+
+      if (dirs.includes("e")) {
+        w = Math.min(Math.max(effMinW, resizeState.originW + dx), window.innerWidth - left - pad);
+      } else if (dirs.includes("w")) {
+        const nextL = Math.min(Math.max(pad, resizeState.originLeft + dx), resizeState.originRight - effMinW);
+        left = nextL;
+        w = resizeState.originRight - nextL;
+      }
+
+      if (dirs.includes("s")) {
+        h = Math.min(Math.max(effMinH, resizeState.originH + dy), window.innerHeight - top - pad);
+      } else if (dirs.includes("n")) {
+        const nextT = Math.min(Math.max(pad, resizeState.originTop + dy), resizeState.originBottom - effMinH);
+        top = nextT;
+        h = resizeState.originBottom - nextT;
+      }
+
+      card.style.left = `${Math.round(left)}px`;
+      card.style.top = `${Math.round(top)}px`;
+      card.style.width = `${Math.round(w)}px`;
+      card.style.height = `${Math.round(h)}px`;
+      moreFontsHasCustomPos = true;
+      return;
+    }
+
+    if (dragState && e.pointerId === dragState.pointerId) {
+      const pad = 8;
+      const maxX = Math.max(pad, window.innerWidth - dragState.width - pad);
+      const maxY = Math.max(pad, window.innerHeight - dragState.height - pad);
+      const nextX = Math.min(Math.max(pad, dragState.originLeft + (e.clientX - dragState.startX)), maxX);
+      const nextY = Math.min(Math.max(pad, dragState.originTop + (e.clientY - dragState.startY)), maxY);
+      card.style.left = `${Math.round(nextX)}px`;
+      card.style.top = `${Math.round(nextY)}px`;
+      moreFontsHasCustomPos = true;
+      return;
+    }
+
+    const hoverDirs = detectMoreFontsResizeDirs(e);
+    const cur = CURSOR_MAP[hoverDirs] || "";
+    card.style.cursor = cur;
+    els.moreFontsTitlebar.style.cursor = cur;
   });
 
-  const endDrag = (e) => {
-    if (!dragState || e.pointerId !== dragState.pointerId) return;
-    els.moreFontsCard.classList.remove("is-dragging");
+  card.addEventListener("pointerleave", () => {
+    if (!dragState && !resizeState) {
+      card.style.cursor = "";
+      els.moreFontsTitlebar.style.cursor = "";
+    }
+  });
+
+  const endInteraction = (e) => {
+    const activeDrag = dragState && e.pointerId === dragState.pointerId;
+    const activeResize = resizeState && e.pointerId === resizeState.pointerId;
+    if (!activeDrag && !activeResize) return;
+    card.classList.remove("is-dragging", "is-resizing");
+    card.style.cursor = "";
+    els.moreFontsTitlebar.style.cursor = "";
     try {
-      els.moreFontsTitlebar.releasePointerCapture(e.pointerId);
+      card.releasePointerCapture(e.pointerId);
     } catch {
       /* ignore */
     }
     dragState = null;
+    resizeState = null;
   };
 
-  els.moreFontsTitlebar.addEventListener("pointerup", endDrag);
-  els.moreFontsTitlebar.addEventListener("pointercancel", endDrag);
+  card.addEventListener("pointerup", endInteraction);
+  card.addEventListener("pointercancel", endInteraction);
   window.addEventListener("resize", () => {
     if (els.moreFontsModal && !els.moreFontsModal.classList.contains("hidden")) {
       clampMoreFontsWindow();
@@ -6564,7 +6771,9 @@ if (els.watermarkToggle) {
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    if (els.downloadProgressModal && !els.downloadProgressModal.classList.contains("hidden")) {
+    if (window.HWCustomFonts && window.HWCustomFonts.isOpen()) {
+      window.HWCustomFonts.closeModal();
+    } else if (els.downloadProgressModal && !els.downloadProgressModal.classList.contains("hidden")) {
       cancelActiveDownload();
     } else if (els.alertModal && !els.alertModal.classList.contains("hidden")) {
       closeAlertModal();
@@ -6587,5 +6796,31 @@ document.addEventListener("keydown", (e) => {
     }
   }
 });
+
+async function handleDeletedCustomStyle(styleId) {
+  const affectedPages = state.pages.filter((p) => p.styleName === styleId);
+  await loadStyles();
+  const fallback = state.defaultStyleName || "casual";
+  affectedPages.forEach((p) => {
+    p.styleName = fallback;
+    if (p.paperId) {
+      triggerLiveRenderForPage(p.id, 0);
+    }
+  });
+  syncStyleSelectionUI(getActivePage());
+}
+
+window.HWApp = {
+  state,
+  loadStyles,
+  selectStyleForActivePage,
+  getActivePage,
+  isStyleLockedForPage,
+  handleDeletedCustomStyle,
+  syncStyleSelectionUI,
+  openMoreFontsModal,
+  closeMoreFontsModal,
+  showError,
+};
 
 init();

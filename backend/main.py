@@ -23,6 +23,9 @@ import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+_PROJECT_ROOT = Path(__file__).parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 
 # Jika folder Pillow di site-packages Windows tersimpan huruf kecil ('pil'),
 # daftarkan alias ke 'PIL' agar reloader/worker uvicorn tetap berjalan normal.
@@ -44,8 +47,12 @@ from starlette.formparsers import MultiPartException
 from typing import Optional
 
 import pipeline
+from handwriting_engine import clear_font_caches
 from paper_detector import NotAPaperError
 from style_manager import list_styles_meta
+from table_renderer import clear_table_font_caches
+from modules.custom_fonts import custom_fonts_router, init_custom_fonts_module
+from modules.custom_fonts.service import register_font_cache_clear_hook
 
 logger = logging.getLogger("handwriting.api")
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
@@ -125,6 +132,11 @@ if FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 if FONTS_DIR.exists():
     app.mount("/fonts", StaticFiles(directory=str(FONTS_DIR)), name="fonts")
+
+register_font_cache_clear_hook(clear_font_caches)
+register_font_cache_clear_hook(clear_table_font_caches)
+init_custom_fonts_module()
+app.include_router(custom_fonts_router)
 
 
 @app.get("/")

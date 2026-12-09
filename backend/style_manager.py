@@ -14,6 +14,7 @@ Setiap style JSON harus punya:
 import json
 import os
 import re
+import sys
 from typing import Dict, List, Optional, Tuple
 from pathlib import Path
 
@@ -23,6 +24,8 @@ _SAFE_STYLE_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 STYLES_DIR = Path(__file__).parent / "styles"
 ROOT_DIR = Path(__file__).parent.parent
 FONTS_MORE_DIR = ROOT_DIR / "fonts" / "More"
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 _PRIMARY_ORDER = {
     "casual": 0,
@@ -117,9 +120,61 @@ def _discover_unmapped_more_fonts() -> Dict[str, dict]:
     return extras
 
 
+def _build_custom_style_dict(row: dict) -> Optional[dict]:
+    """Konversi baris SQLite custom_fonts menjadi dict style penuh dengan variasi + fallback."""
+    try:
+        from modules.custom_fonts.storage import from_rel_storage
+
+        ttf_abs = from_rel_storage(row["ttf_path"])
+        if not ttf_abs.is_file():
+            return None
+        fid = row["id"]
+        return _merge_defaults({
+            "name": row["name"],
+            "category": "more",
+            "is_custom": True,
+            "custom_font_id": fid,
+            "family": row["family_name"],
+            "charset_mode": row.get("charset_mode", "basic_latin"),
+            "glyph_count": int(row.get("glyph_count", 0)),
+            "created_at": row.get("created_at", ""),
+            "woff2_url": f"/api/custom-fonts/{fid}/file/woff2",
+            "ttf_url": f"/api/custom-fonts/{fid}/file/ttf",
+            "preview_url": f"/api/custom-fonts/{fid}/preview",
+            "description": f"Font tulisan tangan pribadi ({int(row.get('glyph_count', 0))} huruf)",
+            "variation_level": "high",
+            "seed_intensity": 1.05,
+            "font_file": str(ttf_abs),
+            "fallback_font_file": "fonts/casual.ttf",
+            "variation": {},
+            "ink": {},
+            "layout": {},
+        })
+    except Exception:
+        return None
+
+
+def _discover_custom_fonts() -> Dict[str, dict]:
+    """Muat daftar font custom tulisan tangan dari SQLite lokal."""
+    try:
+        from modules.custom_fonts.storage import list_font_rows
+
+        out: Dict[str, dict] = {}
+        for row in list_font_rows():
+            sid = str(row.get("style_id") or "")
+            if not sid or not _SAFE_STYLE_RE.fullmatch(sid):
+                continue
+            style_obj = _build_custom_style_dict(row)
+            if style_obj is not None:
+                out[sid] = style_obj
+        return out
+    except Exception:
+        return {}
+
+
 def load_style(name: str) -> dict:
     """
-    Load style dari JSON file atau auto-discovery fonts/More/.
+    Load style dari JSON file, auto-discovery fonts/More/, atau custom font SQLite.
     Raise FileNotFoundError kalau style tidak ada atau nama tidak valid.
     """
     if not name or not _SAFE_STYLE_RE.fullmatch(name):
@@ -129,6 +184,18 @@ def load_style(name: str) -> dict:
         with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
         return _merge_defaults(raw)
+
+    if name.startswith("custom_"):
+        try:
+            from modules.custom_fonts.storage import get_font_row_by_style_id
+
+            row = get_font_row_by_style_id(name)
+            if row:
+                built = _build_custom_style_dict(row)
+                if built is not None:
+                    return built
+        except Exception:
+            pass
 
     extras = _discover_unmapped_more_fonts()
     if name in extras:
@@ -141,7 +208,7 @@ def load_style(name: str) -> dict:
 
 
 def list_style_names() -> List[str]:
-    """Return list ID style tersedia (JSON + font baru di fonts/More/)."""
+    """Return list ID style tersedia (JSON + fonts/More/ + custom SQLite fonts)."""
     names: List[str] = []
     if STYLES_DIR.exists():
         names.extend(p.stem for p in sorted(STYLES_DIR.glob("*.json")))
@@ -149,37 +216,66 @@ def list_style_names() -> List[str]:
     for extra_id in _discover_unmapped_more_fonts():
         if extra_id not in seen:
             names.append(extra_id)
+            seen.add(extra_id)
+    for custom_id in _discover_custom_fonts():
+        if custom_id not in seen:
+            names.append(custom_id)
+            seen.add(custom_id)
     return names
 
 
 def list_styles_meta() -> List[Dict]:
-    """Return list metadata semua style terurut (primary dahulu lalu fonts/More)."""
+    """Return list metadata semua style terurut (primary dahulu lalu fonts/More + custom)."""
     primary: List[Tuple[int, str, Dict]] = []
-    more: List[Tuple[str, Dict]] = []
+    more: List[Tuple[int, str, Dict]] = []
     for style_id in list_style_names():
         try:
             s = load_style(style_id)
             cat = str(s.get("category") or "primary").lower()
             if cat not in ("primary", "more"):
                 cat = "primary"
+            is_custom = bool(s.get("is_custom"))
             item = {
                 "name": s.get("name", style_id),
                 "id": style_id,
                 "category": cat,
+                "is_custom": is_custom,
                 "description": s.get("description", ""),
                 "variation_level": s.get("variation_level", "medium"),
                 "ink_color": s["ink"]["color"],
             }
+            if is_custom:
+                item.update({
+                    "custom_font_id": s.get("custom_font_id"),
+                    "family": s.get("family"),
+                    "charset_mode": s.get("charset_mode"),
+                    "glyph_count": s.get("glyph_count", 0),
+                    "created_at": s.get("created_at", ""),
+                    "woff2_url": s.get("woff2_url"),
+                    "ttf_url": s.get("ttf_url"),
+                    "preview_url": s.get("preview_url"),
+                })
             if cat == "more":
-                more.append((item["name"].lower(), item))
+                more.append((0 if is_custom else 1, item["name"].lower(), item))
             else:
                 primary.append((_PRIMARY_ORDER.get(style_id, 100), item["name"].lower(), item))
         except Exception:
             pass
 
     primary.sort(key=lambda t: (t[0], t[1]))
-    more.sort(key=lambda t: t[0])
-    return [t[2] for t in primary] + [t[1] for t in more]
+    more.sort(key=lambda t: (t[0], t[1]))
+    return [t[2] for t in primary] + [t[2] for t in more]
+
+
+def resolve_fallback_font_path(style: dict) -> Optional[Path]:
+    """Temukan font fallback (untuk angka/tanda baca yg belum ada di custom TTF)."""
+    ref = style.get("fallback_font_file")
+    if not ref:
+        return None
+    for cand in (ROOT_DIR / ref, ROOT_DIR / "fonts" / Path(ref).name, ROOT_DIR / "fonts" / "casual.ttf"):
+        if cand.is_file():
+            return cand
+    return None
 
 
 def resolve_font_path(style: dict) -> Path:

@@ -16,13 +16,14 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 import math
 import re
+import struct
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from typing import List, Tuple, Optional
+from typing import FrozenSet, List, Tuple, Optional
 
 from variation_injector import VariationInjector, WordPose, apply_variation_to_image, CharVariation
-from style_manager import resolve_font_path
+from style_manager import resolve_fallback_font_path, resolve_font_path
 from table_parser import TableBlock, TextBlock, format_table_to_markdown, parse_document_blocks_with_spans
 from table_renderer import render_table_block
 
@@ -32,17 +33,122 @@ def _load_font_cached(font_path_str: str, font_size: int) -> ImageFont.FreeTypeF
     return ImageFont.truetype(font_path_str, size=font_size)
 
 
+@lru_cache(maxsize=32)
+def _get_ttf_codepoints(font_path_str: str) -> FrozenSet[int]:
+    """Baca tabel `cmap` TTF secara langsung (tanpa dependency eksternal) untuk cek glyph tersedia."""
+    try:
+        with open(font_path_str, "rb") as fh:
+            data = fh.read()
+        if len(data) < 12:
+            return frozenset()
+        num_tables = struct.unpack_from(">H", data, 4)[0]
+        cmap_off = None
+        for i in range(num_tables):
+            off = 12 + i * 16
+            if off + 16 > len(data):
+                break
+            if data[off : off + 4] == b"cmap":
+                cmap_off = struct.unpack_from(">I", data, off + 8)[0]
+                break
+        if cmap_off is None or cmap_off + 4 > len(data):
+            return frozenset()
+        num_sub = struct.unpack_from(">H", data, cmap_off + 2)[0]
+        cps = set()
+        for i in range(num_sub):
+            rec = cmap_off + 4 + i * 8
+            if rec + 8 > len(data):
+                break
+            sub_off = cmap_off + struct.unpack_from(">I", data, rec + 4)[0]
+            if sub_off + 2 > len(data):
+                continue
+            fmt = struct.unpack_from(">H", data, sub_off)[0]
+            if fmt == 4 and sub_off + 14 <= len(data):
+                seg_count = struct.unpack_from(">H", data, sub_off + 6)[0] // 2
+                end_off = sub_off + 14
+                start_off = end_off + seg_count * 2 + 2
+                delta_off = start_off + seg_count * 2
+                range_off = delta_off + seg_count * 2
+                if range_off + seg_count * 2 > len(data):
+                    continue
+                for s in range(seg_count):
+                    end_c = struct.unpack_from(">H", data, end_off + s * 2)[0]
+                    start_c = struct.unpack_from(">H", data, start_off + s * 2)[0]
+                    if start_c == 0xFFFF and end_c == 0xFFFF:
+                        continue
+                    delta = struct.unpack_from(">h", data, delta_off + s * 2)[0]
+                    ro = struct.unpack_from(">H", data, range_off + s * 2)[0]
+                    for c in range(start_c, end_c + 1):
+                        if ro == 0:
+                            gid = (c + delta) & 0xFFFF
+                        else:
+                            addr = (range_off + s * 2) + ro + (c - start_c) * 2
+                            if addr + 2 > len(data):
+                                continue
+                            gid = struct.unpack_from(">H", data, addr)[0]
+                            if gid != 0:
+                                gid = (gid + delta) & 0xFFFF
+                        if gid != 0:
+                            cps.add(c)
+            elif fmt == 12 and sub_off + 16 <= len(data):
+                n_groups = struct.unpack_from(">I", data, sub_off + 12)[0]
+                for g in range(n_groups):
+                    go = sub_off + 16 + g * 12
+                    if go + 12 > len(data):
+                        break
+                    sc, ec, gid = struct.unpack_from(">III", data, go)
+                    if ec >= sc and (ec - sc) < 65536:
+                        for c in range(sc, ec + 1):
+                            if gid + (c - sc) != 0:
+                                cps.add(c)
+        return frozenset(cps)
+    except Exception:
+        return frozenset()
+
+
+def _resolve_char_font_path(
+    char: str,
+    primary_font_path: str,
+    fallback_font_path: Optional[str],
+) -> str:
+    """Kembalikan font fallback bila karakter (mis. angka/tanda baca) tidak ada di custom TTF."""
+    if not fallback_font_path or not char or char.isspace():
+        return primary_font_path
+    cps = _get_ttf_codepoints(primary_font_path)
+    if not cps or ord(char) in cps:
+        return primary_font_path
+    return fallback_font_path
+
+
+def clear_font_caches() -> None:
+    """Kosongkan cache FreeType & glyph (dipanggil saat custom font dihapus/diperbarui)."""
+    _load_font_cached.cache_clear()
+    _render_char_hi_alpha.cache_clear()
+    _get_ttf_codepoints.cache_clear()
+
+
 _STROKE_REF_HI_SIZE = 104.0
 
 
 def _calibrate_font_size(style: dict, line_h: int) -> Tuple[ImageFont.FreeTypeFont, int]:
-    """Hitung font_size agar tinggi huruf ('h') mengisi porsi target dari line_h."""
+    """Hitung font_size agar tinggi huruf ('h' atau fallback 'H'/glyph valid) mengisi target line_h."""
     font_path = str(resolve_font_path(style))
     layout = style["layout"]
     target_h_px = max(line_h * layout.get("font_size_ratio", 0.72) * 1.04, 9.0)
 
     ref_font = _load_font_cached(font_path, 40)
-    bb = ref_font.getbbox("h") or (0, 0, 20, 28)
+    cps = _get_ttf_codepoints(font_path)
+    probe_char = "h"
+    if cps and ord("h") not in cps:
+        for cand in ("H", "A", "b", "d", "a", "x"):
+            if ord(cand) in cps:
+                probe_char = cand
+                break
+        else:
+            non_space = sorted(c for c in cps if c > 32)
+            if non_space:
+                probe_char = chr(non_space[0])
+
+    bb = ref_font.getbbox(probe_char) or (0, 0, 20, 28)
     h_ratio = max((bb[3] - bb[1]) / 40.0, 0.35)
 
     font_size = max(11, int(round(target_h_px / h_ratio)))
@@ -156,9 +262,13 @@ def _measure_word_glyphs(
     word_pose: Optional[WordPose] = injector.begin_word(word) if hasattr(injector, "begin_word") else None
     sp_mul = word_pose.spacing_mul if word_pose is not None else 1.0
     word_len_denom = max(len(word) - 1, 1)
+    fallback_path_obj = resolve_fallback_font_path(style) if (style.get("is_custom") or style.get("fallback_font_file")) else None
+    fallback_font_path_str = str(fallback_path_obj) if fallback_path_obj else None
 
     for char_idx, char in enumerate(word):
-        glyph_adv = font.getlength(char) if hasattr(font, "getlength") else font_size * 0.5
+        eff_font_path = _resolve_char_font_path(char, font_path_str, fallback_font_path_str)
+        eff_font = font if eff_font_path == font_path_str else _load_font_cached(eff_font_path, font_size)
+        glyph_adv = eff_font.getlength(char) if hasattr(eff_font, "getlength") else font_size * 0.5
         char_norm_pos = (char_idx / word_len_denom) if len(word) > 1 else 0.5
         var: CharVariation = (
             injector.next(font_size, char=char, word_pose=word_pose, char_norm_pos=char_norm_pos)
@@ -176,7 +286,7 @@ def _measure_word_glyphs(
 
         char_img_raw = _render_char_raw(
             char,
-            font_path_str,
+            eff_font_path,
             font_size,
             stroke_width_hi=stroke_hi,
             morph_delta=var.morph_delta,

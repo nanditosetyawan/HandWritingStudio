@@ -49,9 +49,9 @@ def _measure_font_stroke_px(font_path_str: str, font_size: int, ink_weight: str)
     stroke_hi = 0 if ink_weight == "thin" else (max(1, hi_size // 96) if ink_weight == "normal" else max(1, hi_size // 56))
 
     widths_hi: List[float] = []
-    for ch in ("l", "I", "H", "-"):
+    for ch in ("l", "I", "H", "t", "T", "L", "-"):
         bb = font.getbbox(ch, anchor="ls", stroke_width=stroke_hi)
-        if not bb:
+        if not bb or (bb[3] - bb[1]) < max(8, hi_size // 6):
             continue
         l, t, r, b = bb
         w = max(r - l, 4)
@@ -88,6 +88,10 @@ def _measure_font_stroke_px(font_path_str: str, font_size: int, ink_weight: str)
     lo = max(1.15, font_size * 0.042)
     hi = max(3.6, font_size * 0.115)
     return float(np.clip(calibrated, lo, hi))
+
+
+def clear_table_font_caches() -> None:
+    _measure_font_stroke_px.cache_clear()
 
 
 def _compute_column_widths(

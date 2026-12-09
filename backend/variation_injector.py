@@ -44,6 +44,13 @@ _TAILED_OR_TALL = frozenset("bdhklfitgjqpqyfBDHKLFITGJQPQYF0123456789()")
 _CHAR_RECENCY_WEIGHTS = (1.0, 0.65, 0.42, 0.25)
 _WORD_RECENCY_WEIGHTS = (1.0, 0.55, 0.30)
 _CHAR_AXIS_WEIGHTS = (1.5, 1.3, 1.0, 1.1, 0.9, 1.05, 1.15, 1.15, 0.7)
+
+# Mode setia-font (font buatan sendiri): ketebalan tetap per ink_weight -> (stroke_hi, morph_delta, alpha_gamma)
+_FAITHFUL_WEIGHT = {
+    "thin": (0, -1, 1.10),
+    "normal": (0, 0, 1.00),
+    "bold": (2, 0, 0.90),
+}
 _WORD_AXIS_WEIGHTS = (1.4, 1.0, 1.3, 1.3, 1.2, 1.2, 0.8)
 
 
@@ -277,6 +284,10 @@ class VariationInjector:
         self.rng = np.random.default_rng(seed)
         self.ink_weight = ink_weight if ink_weight in WEIGHT_PROFILES else "normal"
         self.chaos = float(np.clip(chaos, 0.25, 1.0))
+        # Font buatan sendiri dirender persis seperti glyph aslinya: seluruh variasi acak dimatikan
+        self.faithful = bool(style.get("is_custom") or style.get("faithful_render"))
+        if self.faithful:
+            self.chaos = 0.0
         self._char_step = 0
         self._ou_state = 0.0
         self._char_history: Dict[str, Deque[Tuple[float, ...]]] = {}
@@ -341,6 +352,8 @@ class VariationInjector:
 
     def indent_jitter_x(self) -> float:
         """Mikro-jitter horizontal halus (+/- 1..3 px skala chaos) agar indentasi tetap organik."""
+        if self.faithful:
+            return 0.0
         amp = 1.0 + 2.0 * self.chaos
         return float(self.rng.uniform(-amp, amp))
 
@@ -353,6 +366,16 @@ class VariationInjector:
         Hasilkan mikro-pose unik tingkat kata (Lapis 2) dengan anti-echo terhadap
         3 kemunculan terakhir kata yang sama agar pengulangan kata tidak terasa seragam.
         """
+        if self.faithful:
+            return WordPose(
+                word_tilt_rad=0.0,
+                word_y_offset_px=0.0,
+                envelope_mode=0,
+                envelope_amp=0.0,
+                ink_flow_bias=0.0,
+                warp_phase_quadrant=0,
+                spacing_mul=1.0,
+            )
         key = "".join(ch for ch in (word or "").lower() if ch.isalnum())
         c = self.chaos
         scale_i = self._intensity
@@ -425,6 +448,36 @@ class VariationInjector:
         c = self.chaos
         profile = WEIGHT_PROFILES[self.ink_weight]
         self._char_step += 1
+
+        if self.faithful:
+            tiny = char is not None and char in _TINY_PUNCT
+            stroke_f, morph_f, gamma_f = _FAITHFUL_WEIGHT[self.ink_weight]
+            if font_size < 25:
+                stroke_f = min(stroke_f, 1)
+            if tiny or font_size < 22:
+                morph_f = 0
+            if tiny:
+                gamma_f = min(gamma_f, 1.0)
+            return CharVariation(
+                rotation_deg=0.0,
+                baseline_shift_px=0.0,
+                scale_x=1.0,
+                scale_y=1.0,
+                shear_x=0.0,
+                ink_opacity=1.0,
+                x_offset_px=0.0,
+                stroke_hi=stroke_f,
+                morph_delta=morph_f,
+                elastic_amp=0.0,
+                roughness=0.0,
+                grad_angle=0.0,
+                grad_strength=0.0,
+                warp_seed=0,
+                alpha_gamma=gamma_f,
+                nib_pressure=1.0,
+                zone_top_px=0.0,
+                zone_bot_px=0.0,
+            )
 
         is_tiny_punct = char is not None and char in _TINY_PUNCT
         ch_key = char if (char is not None and not is_tiny_punct and not char.isspace()) else None
