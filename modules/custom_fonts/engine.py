@@ -329,11 +329,78 @@ def _postprocess_segment_blobs(
     p_cfg = cfg or MERGE_PRESETS["normal"]
     src_crops_dir = crops_base_dir or (work_dir / "crops")
     pad = int(manifest.get("pad", 8))
+    prep_gray: np.ndarray | None = None
     try:
         with Image.open(source_photo) as im:
-            img_w, img_h = ImageOps.exif_transpose(im).size
+            im_rot = ImageOps.exif_transpose(im)
+            img_w, img_h = im_rot.size
+            prep_gray = np.array(im_rot.convert("L"), dtype=np.float32)
     except Exception:
         img_w, img_h = 0, 0
+        prep_gray = None
+
+    def _item_ink_stats(it: Dict[str, Any]) -> Tuple[float, float, float, int]:
+        """Ukur kepekatan tinta aktual suatu potongan pada source_photo (preprocessed.png).
+
+        Menggunakan piksel komponen asli dari crop part (<128) agar tidak tertipu
+        sudut huruf gelap tetangga yang kebetulan masuk ke bounding box persegi.
+        Return: (p_min, p10_dark, p50_dark, strong_px_lt_90).
+        """
+        if prep_gray is None or img_w <= 0 or img_h <= 0:
+            return (0.0, 0.0, 0.0, 9999)
+
+        samples: List[np.ndarray] = []
+        for part in it.get("parts") or ():
+            pb = part.get("box") or {}
+            px0 = max(0, min(img_w - 1, int(pb.get("x0", it["x0"]))))
+            py0 = max(0, min(img_h - 1, int(pb.get("y0", it["y0"]))))
+            px1 = max(px0, min(img_w - 1, int(pb.get("x1", it["x1"]))))
+            py1 = max(py0, min(img_h - 1, int(pb.get("y1", it["y1"]))))
+            sub = prep_gray[py0 : py1 + 1, px0 : px1 + 1]
+            if sub.size == 0:
+                continue
+            bh_p, bw_p = sub.shape
+            used_mask = False
+            crop_f = part.get("crop_file")
+            if isinstance(crop_f, Path) and crop_f.is_file():
+                try:
+                    with Image.open(crop_f) as ci:
+                        ca = np.array(ci.convert("L"), dtype=np.uint8)
+                    if ca.shape[0] >= bh_p + 2 * pad and ca.shape[1] >= bw_p + 2 * pad:
+                        mask = ca[pad : pad + bh_p, pad : pad + bw_p] < 128
+                        if bool(mask.any()):
+                            samples.append(sub[mask])
+                            used_mask = True
+                except Exception:
+                    used_mask = False
+            if not used_mask:
+                dark_sub = sub[sub < 200.0]
+                samples.append(dark_sub if dark_sub.size else sub.ravel())
+
+        if not samples:
+            cx0 = max(0, min(img_w - 1, int(it["x0"])))
+            cy0 = max(0, min(img_h - 1, int(it["y0"])))
+            cx1 = max(cx0, min(img_w - 1, int(it["x1"])))
+            cy1 = max(cy0, min(img_h - 1, int(it["y1"])))
+            sub = prep_gray[cy0 : cy1 + 1, cx0 : cx1 + 1]
+            if sub.size == 0:
+                return (255.0, 255.0, 255.0, 0)
+            vals = sub[sub < 200.0]
+            if vals.size == 0:
+                return (float(sub.min()), 255.0, 255.0, 0)
+        else:
+            vals = np.concatenate(samples)
+            if vals.size == 0:
+                return (255.0, 255.0, 255.0, 0)
+
+        p_min = float(vals.min())
+        dark_vals = vals[vals < 200.0]
+        if dark_vals.size == 0:
+            return (p_min, 255.0, 255.0, 0)
+        p10 = float(np.percentile(dark_vals, 10))
+        p50 = float(np.percentile(dark_vals, 50))
+        strong_px = int((dark_vals < 90.0).sum())
+        return (p_min, p10, p50, strong_px)
 
     items: List[Dict[str, Any]] = []
     changed = force_write
@@ -359,6 +426,25 @@ def _postprocess_segment_blobs(
 
     if not items:
         return manifest
+
+    # Pengaman pra-merge (Aturan 5A): buang noda/bayangan abu-abu pucat tanpa inti tinta gelap
+    # SEBELUM merge agar noda di dekat huruf asli tidak ikut tersambung (terutama di mode Longgar)
+    # dan tetap bekerja pada lembar variasi kecil (mulai dari 2 potongan).
+    if prep_gray is not None and len(items) >= 2:
+        pre_stats = [_item_ink_stats(it) for it in items]
+        sheet_min_pre = min(st[0] for st in pre_stats)
+        if sheet_min_pre <= 45.0:
+            kept_pre: List[Dict[str, Any]] = []
+            for it, (p_min, p10, p50, strong_px) in zip(items, pre_stats):
+                is_pure_ghost = (p_min >= 85.0 and p10 >= 110.0) or (
+                    p_min >= 78.0 and p10 >= 120.0 and p50 >= 155.0 and strong_px <= 5
+                )
+                if is_pure_ghost:
+                    changed = True
+                    continue
+                kept_pre.append(it)
+            if kept_pre:
+                items = kept_pre
 
     while len(items) >= 2:
         hs = [float(it["y1"] - it["y0"] + 1) for it in items]
@@ -467,6 +553,13 @@ def _postprocess_segment_blobs(
             it for it in items if (it["y1"] - it["y0"] + 1) >= 0.40 * med_h_post
         ]
         med_area_post = _median_val([float(it["area"]) for it in (normal_items or items)])
+        post_stats_map = (
+            {id(it): _item_ink_stats(it) for it in items} if prep_gray is not None else {}
+        )
+        sheet_min_post = min((st[0] for st in post_stats_map.values()), default=255.0)
+        norm_stats = [post_stats_map[id(it)] for it in (normal_items or items) if id(it) in post_stats_map]
+        med_p10_post = _median_val([st[1] for st in norm_stats]) if norm_stats else 0.0
+        med_strong_post = _median_val([float(st[3]) for st in norm_stats]) if norm_stats else 0.0
 
         def _min_dist_to_normal(cand_it: Dict[str, Any]) -> float:
             if not normal_items:
@@ -518,6 +611,22 @@ def _postprocess_segment_blobs(
             if bw < 0.34 * med_h_post and bh < 0.34 * med_h_post and _min_dist_to_normal(it) > 2.6 * med_h_post:
                 changed = True
                 continue
+
+            # 5. Noda / tembusan balik kertas abu-abu pucat relatif terhadap tinta bolpen asli pada lembar yang sama
+            if sheet_min_post <= 45.0 and id(it) in post_stats_map:
+                p_min, p10, p50, strong_px = post_stats_map[id(it)]
+                if (
+                    p10 >= max(100.0, med_p10_post + 65.0)
+                    and p50 >= 145.0
+                    and strong_px <= max(8, int(med_strong_post * 0.02))
+                ) or (
+                    p_min >= 75.0
+                    and p10 >= 105.0
+                    and p50 >= 150.0
+                    and it["area"] < 0.25 * med_area_post
+                ):
+                    changed = True
+                    continue
 
             kept_items.append(it)
 

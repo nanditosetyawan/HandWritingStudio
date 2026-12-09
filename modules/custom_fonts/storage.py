@@ -117,10 +117,47 @@ def init_db() -> None:
                     manifest_path TEXT NOT NULL DEFAULT '',
                     glyph_count INTEGER NOT NULL DEFAULT 0,
                     missing_chars TEXT NOT NULL DEFAULT '',
+                    variants_json TEXT NOT NULL DEFAULT '[]',
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS custom_font_variant_slots (
+                    job_id TEXT NOT NULL,
+                    case_type TEXT NOT NULL,
+                    input_path TEXT NOT NULL,
+                    work_dir TEXT NOT NULL,
+                    detected_count INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(job_id, case_type),
+                    FOREIGN KEY(job_id) REFERENCES custom_font_jobs(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS custom_font_variant_glyphs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id TEXT NOT NULL,
+                    case_type TEXT NOT NULL,
+                    blob_id INTEGER NOT NULL,
+                    row_index INTEGER NOT NULL DEFAULT 0,
+                    crop_path TEXT NOT NULL,
+                    box_json TEXT NOT NULL DEFAULT '{}',
+                    area INTEGER NOT NULL DEFAULT 0,
+                    final_char TEXT NOT NULL DEFAULT '',
+                    is_ignored INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(job_id, case_type, blob_id),
+                    FOREIGN KEY(job_id) REFERENCES custom_font_jobs(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_custom_font_variant_glyphs_slot
+                    ON custom_font_variant_glyphs(job_id, case_type, row_index, blob_id);
                 """
             )
+            # Migrasi aman untuk DB lama agar font buatan user sebelumnya tetap utuh
+            cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(custom_fonts)").fetchall()
+            }
+            if "variants_json" not in cols:
+                conn.execute("ALTER TABLE custom_fonts ADD COLUMN variants_json TEXT NOT NULL DEFAULT '[]'")
             now = utc_now_iso()
             conn.execute(
                 """
@@ -275,8 +312,8 @@ def insert_font_row(row: Dict[str, Any]) -> Dict[str, Any]:
                 INSERT INTO custom_fonts
                     (id, job_id, style_id, name, family_name, charset_mode,
                      ttf_path, woff_path, woff2_path, preview_path, glyphs_path,
-                     manifest_path, glyph_count, missing_chars, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     manifest_path, glyph_count, missing_chars, variants_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     row["id"],
@@ -293,6 +330,7 @@ def insert_font_row(row: Dict[str, Any]) -> Dict[str, Any]:
                     row.get("manifest_path", ""),
                     int(row.get("glyph_count", 0)),
                     str(row.get("missing_chars", "")),
+                    str(row.get("variants_json") or "[]"),
                     row.get("created_at") or utc_now_iso(),
                 ),
             )
@@ -300,6 +338,124 @@ def insert_font_row(row: Dict[str, Any]) -> Dict[str, Any]:
         finally:
             conn.close()
     return get_font_row(row["id"]) or row
+
+
+def upsert_variant_slot(
+    job_id: str,
+    case_type: str,
+    input_path: str,
+    work_dir: str,
+    detected_count: int,
+) -> Dict[str, Any]:
+    now = utc_now_iso()
+    with _DB_LOCK:
+        conn = get_connection()
+        try:
+            conn.execute(
+                """
+                INSERT INTO custom_font_variant_slots
+                    (job_id, case_type, input_path, work_dir, detected_count, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(job_id, case_type) DO UPDATE SET
+                    input_path = excluded.input_path,
+                    work_dir = excluded.work_dir,
+                    detected_count = excluded.detected_count,
+                    updated_at = excluded.updated_at
+                """,
+                (job_id, case_type, input_path, work_dir, int(detected_count), now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return get_variant_slot(job_id, case_type) or {}
+
+
+def get_variant_slot(job_id: str, case_type: str) -> Optional[Dict[str, Any]]:
+    if not is_valid_uuid(job_id):
+        return None
+    with _DB_LOCK:
+        conn = get_connection()
+        try:
+            row = conn.execute(
+                "SELECT * FROM custom_font_variant_slots WHERE job_id = ? AND case_type = ?",
+                (job_id, case_type),
+            ).fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def delete_variant_slot(job_id: str, case_type: str) -> None:
+    if not is_valid_uuid(job_id):
+        return
+    with _DB_LOCK:
+        conn = get_connection()
+        try:
+            conn.execute(
+                "DELETE FROM custom_font_variant_glyphs WHERE job_id = ? AND case_type = ?",
+                (job_id, case_type),
+            )
+            conn.execute(
+                "DELETE FROM custom_font_variant_slots WHERE job_id = ? AND case_type = ?",
+                (job_id, case_type),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def replace_variant_glyphs(job_id: str, case_type: str, glyphs: List[Dict[str, Any]]) -> None:
+    with _DB_LOCK:
+        conn = get_connection()
+        try:
+            conn.execute(
+                "DELETE FROM custom_font_variant_glyphs WHERE job_id = ? AND case_type = ?",
+                (job_id, case_type),
+            )
+            conn.executemany(
+                """
+                INSERT INTO custom_font_variant_glyphs
+                    (job_id, case_type, blob_id, row_index, crop_path, box_json, area, final_char, is_ignored)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        job_id,
+                        case_type,
+                        int(g["blob_id"]),
+                        int(g.get("row_index", 0)),
+                        str(g["crop_path"]),
+                        str(g.get("box_json", "{}")),
+                        int(g.get("area", 0)),
+                        str(g.get("final_char", "")),
+                        1 if g.get("is_ignored") else 0,
+                    )
+                    for g in glyphs
+                ],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_variant_glyphs(job_id: str, case_type: str) -> List[Dict[str, Any]]:
+    if not is_valid_uuid(job_id):
+        return []
+    with _DB_LOCK:
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                """
+                SELECT blob_id, row_index, crop_path, box_json, area, final_char, is_ignored
+                FROM custom_font_variant_glyphs
+                WHERE job_id = ? AND case_type = ?
+                ORDER BY row_index ASC, blob_id ASC
+                """,
+                (job_id, case_type),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
 
 
 def list_font_rows() -> List[Dict[str, Any]]:

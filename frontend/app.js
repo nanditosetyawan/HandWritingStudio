@@ -1,4 +1,4 @@
-const MAX_PAGES = 25;
+// Tidak ada batas jumlah halaman (bebas >25 halaman)
 let pageUidSeq = 0;
 
 function defaultFilterState() {
@@ -49,6 +49,7 @@ function createBlankPage(defaultStyleName = "casual", sharedFilter = null) {
     _pendingOverflowJoiner: " ",
     _pendingOverflowContIndent: 0,
     styleName: defaultStyleName,
+    fontScale: 100,
     inkWeight: "normal",
     inkColor: "#141450",
     tableBorder: "grid",
@@ -56,6 +57,14 @@ function createBlankPage(defaultStyleName = "casual", sharedFilter = null) {
     implicitSeed: Math.floor(Math.random() * 999999),
     chaosAuto: true,
     chaosSliderVal: 65,
+    customNaturalAuto: true,
+    customNaturalVal: 50,
+    fatigueEnabled: false,
+    randCapsRate: 0,
+    randCapsLetters: "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    lineFlow: 50,
+    variantProb: 50,
+    _lastRenderedPageIdx: 0,
     chaos: 1.0,
     filter: sharedFilter ? cloneFilter(sharedFilter) : defaultFilterState(),
     activeTab: "result",
@@ -66,9 +75,12 @@ function createBlankPage(defaultStyleName = "casual", sharedFilter = null) {
     },
     stats: null,
     _renderGen: 0,
+    _liveEpoch: 0,
     _detectInFlight: false,
     _liveInFlight: false,
     _livePending: false,
+    _liveQueued: false,
+    _liveAbortController: null,
     _liveTimer: null,
   };
 }
@@ -211,16 +223,65 @@ const els = {
   textEditorSync: document.getElementById("text-editor-sync"),
   lineCount: document.getElementById("line-count"),
   styleGrid: document.getElementById("style-grid"),
+  fontScaleBox: document.getElementById("font-scale-box"),
+  fontScaleSliderWrap: document.getElementById("font-scale-slider-wrap"),
+  fontScaleSlider: document.getElementById("font-scale-slider"),
+  fontScaleBadge: document.getElementById("font-scale-badge"),
+  btnFontScaleDec: document.getElementById("btn-font-scale-dec"),
+  btnFontScaleInc: document.getElementById("btn-font-scale-inc"),
+  btnFontScaleReset: document.getElementById("btn-font-scale-reset"),
   weightGroup: document.getElementById("weight-group"),
   swatchRow: document.getElementById("swatch-row"),
   inkPicker: document.getElementById("ink-picker"),
   seedInput: document.getElementById("seed-input"),
   btnRandomSeed: document.getElementById("btn-random-seed"),
   chaosBox: document.getElementById("chaos-box"),
+  chaosTitleLabel: document.getElementById("chaos-title-label"),
+  chaosTicks: document.getElementById("chaos-ticks"),
   btnChaosAuto: document.getElementById("btn-chaos-auto"),
   chaosSliderWrap: document.getElementById("chaos-slider-wrap"),
   chaosSlider: document.getElementById("chaos-slider"),
   chaosValueBadge: document.getElementById("chaos-value-badge"),
+  btnOpenAdvance: document.getElementById("btn-open-advance"),
+  advanceTriggerSub: document.getElementById("advance-trigger-sub"),
+  advanceActiveBadge: document.getElementById("advance-active-badge"),
+  advanceModal: document.getElementById("advance-modal"),
+  advanceCard: document.getElementById("advance-card"),
+  advanceTitlebar: document.getElementById("advance-titlebar"),
+  advanceBtnClose: document.getElementById("advance-btn-close"),
+  advanceBtnMin: document.getElementById("advance-btn-min"),
+  advanceBtnMax: document.getElementById("advance-btn-max"),
+  advanceSyncNotice: document.getElementById("advance-sync-notice"),
+  advanceActiveCount: document.getElementById("advance-active-count"),
+  btnResetAdvance: document.getElementById("btn-reset-advance"),
+  fatigueBox: document.getElementById("fatigue-box"),
+  fatigueToggle: document.getElementById("fatigue-toggle"),
+  fatigueStateBadge: document.getElementById("fatigue-state-badge"),
+  randcapsCard: document.getElementById("randcaps-card"),
+  randcapsSummaryBadge: document.getElementById("randcaps-summary-badge"),
+  randcapsCardHint: document.getElementById("randcaps-card-hint"),
+  btnOpenRandcaps: document.getElementById("btn-open-randcaps"),
+  randcapsModal: document.getElementById("randcaps-modal"),
+  randcapsBtnClose: document.getElementById("randcaps-btn-close"),
+  randcapsBtnDone: document.getElementById("randcaps-btn-done"),
+  randcapsRateSlider: document.getElementById("randcaps-rate-slider"),
+  randcapsRateBadge: document.getElementById("randcaps-rate-badge"),
+  randcapsPresets: document.getElementById("randcaps-presets"),
+  randcapsLettersCount: document.getElementById("randcaps-letters-count"),
+  randcapsBtnAll: document.getElementById("randcaps-btn-all"),
+  randcapsBtnNone: document.getElementById("randcaps-btn-none"),
+  randcapsLettersGrid: document.getElementById("randcaps-letters-grid"),
+  randcapsEmptyWarn: document.getElementById("randcaps-empty-warn"),
+  randcapsFooterSummary: document.getElementById("randcaps-footer-summary"),
+  lineFlowCard: document.getElementById("line-flow-card"),
+  lineFlowBadge: document.getElementById("line-flow-badge"),
+  lineFlowSlider: document.getElementById("line-flow-slider"),
+  lineFlowPresets: document.getElementById("line-flow-presets"),
+  variantProbCard: document.getElementById("variant-prob-card"),
+  variantProbBadge: document.getElementById("variant-prob-badge"),
+  variantProbSlider: document.getElementById("variant-prob-slider"),
+  variantProbPresets: document.getElementById("variant-prob-presets"),
+  variantProbHint: document.getElementById("variant-prob-hint"),
   btnDownload: document.getElementById("btn-download"),
   downloadModal: document.getElementById("download-modal"),
   btnCloseDownload: document.getElementById("btn-close-download"),
@@ -725,8 +786,11 @@ let liveSyncDelayTimer = null;
 function getPageSyncBusyReason(page) {
   if (!page) return "";
   if (page._detectInFlight) return "Deteksi kertas & garis";
-  if (page._liveInFlight || page._livePending || page._liveTimer) {
+  if (page._liveInFlight || page._livePending || page._liveQueued || page._liveTimer) {
     return "Sinkronisasi teks & pratinjau";
+  }
+  if (page.file && page.queuedOverflowText && page.queuedOverflowText.trim()) {
+    return "Menyusun lanjutan halaman";
   }
   return "";
 }
@@ -825,72 +889,455 @@ function updateButtons() {
   els.btnDownload.disabled = state.pages.length > 1 ? !readyMulti : !readySingle;
 }
 
-const CUSTOM_FONT_LOCK_MSG = "Tidak dapat dipakai karena jenis font buatan sendiri";
-
 function isCustomStyleActive(page = getActivePage()) {
   if (!page) return false;
   const s = (state.stylesAll || []).find((x) => x.id === page.styleName);
   return Boolean(s && s.is_custom);
 }
 
-function applyCustomFontLockUI(page = getActivePage()) {
+function getEffectiveChaosForPage(page) {
+  if (!page) return 1.0;
+  if (isCustomStyleActive(page)) {
+    return page.customNaturalAuto
+      ? 0.5
+      : Math.max(0, Math.min(1, Number(page.customNaturalVal ?? 50) / 100));
+  }
+  return page.chaosAuto
+    ? 1.0
+    : Math.max(0.25, Math.min(1, Number(page.chaosSliderVal ?? 65) / 100));
+}
+
+const ALL_AZ_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+function normalizeRandCapsLetters(raw) {
+  if (!raw) return "";
+  const seen = new Set();
+  const str = String(raw).toUpperCase();
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch >= "A" && ch <= "Z") seen.add(ch);
+  }
+  return Array.from(seen).sort().join("");
+}
+
+function getEffectiveRandCaps(page) {
+  if (!page) {
+    return { ratePct: 0, rateUnit: 0, letters: ALL_AZ_LETTERS, active: false };
+  }
+  const ratePct = Math.max(0, Math.min(100, Math.round(Number(page.randCapsRate || 0))));
+  const letters = normalizeRandCapsLetters(
+    page.randCapsLetters === undefined || page.randCapsLetters === null
+      ? ALL_AZ_LETTERS
+      : page.randCapsLetters
+  );
+  const active = ratePct > 0 && letters.length > 0;
+  return { ratePct, rateUnit: ratePct / 100, letters, active };
+}
+
+function getEffectiveVariantMeta(page) {
+  if (!page) {
+    return { hasVariants: false, count: 0, chars: "", probPct: 0, probUnit: 0, active: false };
+  }
+  const s = (state.stylesAll || []).find((x) => x.id === page.styleName);
+  const count = s && s.is_custom ? Number(s.variant_count || 0) : 0;
+  const chars = s && s.is_custom ? String(s.variant_chars || "") : "";
+  const hasVariants = count > 0;
+  const rawPct = page.variantProb === undefined || page.variantProb === null ? 50 : Number(page.variantProb);
+  const probPct = Math.max(0, Math.min(100, Math.round(rawPct)));
+  const active = hasVariants && probPct > 0;
+  return { hasVariants, count, chars, probPct, probUnit: active ? probPct / 100 : 0, active };
+}
+
+function getEffectiveFontScale(page) {
+  const raw = !page || page.fontScale === undefined || page.fontScale === null ? 100 : Number(page.fontScale);
+  const pct = Math.max(65, Math.min(135, Math.round(raw / 5) * 5));
+  return { pct, unit: Number((pct / 100).toFixed(4)), modified: pct !== 100 };
+}
+
+function getEffectiveLineFlow(page) {
+  const isCustom = Boolean(page && isCustomStyleActive(page));
+  const raw = !page || page.lineFlow === undefined || page.lineFlow === null ? 50 : Number(page.lineFlow);
+  const pct = Math.max(0, Math.min(100, Math.round(raw / 5) * 5));
+  return {
+    isCustom,
+    pct,
+    unit: isCustom ? Number((pct / 100).toFixed(4)) : 0.5,
+    modified: isCustom && pct !== 50,
+  };
+}
+
+function updateFontScaleUI(page = getActivePage()) {
   if (!page) return;
-  const custom = isCustomStyleActive(page);
+  const fs = getEffectiveFontScale(page);
   const styleLocked = isStyleLockedForPage(page);
-  [document.getElementById("seed-field-wrap"), els.chaosBox].forEach((box) => {
-    if (!box) return;
-    box.classList.toggle("is-custom-locked", custom);
-    if (custom) {
-      box.title = CUSTOM_FONT_LOCK_MSG;
-      box.dataset.customLockTip = CUSTOM_FONT_LOCK_MSG;
-      box.setAttribute("aria-disabled", "true");
+  const fillPct = ((fs.pct - 65) / (135 - 65)) * 100;
+
+  if (els.fontScaleBox) {
+    els.fontScaleBox.classList.toggle("is-modified", fs.modified);
+  }
+  if (els.fontScaleBadge) {
+    els.fontScaleBadge.textContent = `${fs.pct}%`;
+  }
+  if (els.fontScaleSlider) {
+    els.fontScaleSlider.value = String(fs.pct);
+    els.fontScaleSlider.style.setProperty("--range-pct", `${fillPct}%`);
+    els.fontScaleSlider.disabled = styleLocked;
+  }
+  if (els.fontScaleSliderWrap) {
+    els.fontScaleSliderWrap.classList.toggle("disabled", styleLocked);
+  }
+  if (els.btnFontScaleDec) {
+    els.btnFontScaleDec.disabled = styleLocked || fs.pct <= 65;
+  }
+  if (els.btnFontScaleInc) {
+    els.btnFontScaleInc.disabled = styleLocked || fs.pct >= 135;
+  }
+  if (els.btnFontScaleReset) {
+    els.btnFontScaleReset.classList.toggle("hidden", !fs.modified);
+    els.btnFontScaleReset.disabled = styleLocked;
+  }
+}
+
+function buildRandCapsChecklistUI() {
+  if (!els.randcapsLettersGrid || els.randcapsLettersGrid.childElementCount > 0) return;
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < ALL_AZ_LETTERS.length; i++) {
+    const letter = ALL_AZ_LETTERS[i];
+    const lbl = document.createElement("label");
+    lbl.className = "randcaps-letter-item is-checked";
+    lbl.dataset.letter = letter;
+    lbl.innerHTML =
+      `<input type="checkbox" value="${letter}" checked aria-label="Huruf ${letter}" />` +
+      `<span class="randcaps-check-box" aria-hidden="true">` +
+      `<svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.1">` +
+      `<polyline points="2.2 6.3 4.8 8.9 9.8 3.3" stroke-linecap="round" stroke-linejoin="round" />` +
+      `</svg></span>` +
+      `<span>${letter}</span>`;
+    frag.appendChild(lbl);
+  }
+  els.randcapsLettersGrid.appendChild(frag);
+}
+
+function updateAdvanceUI(page = getActivePage()) {
+  if (!page) return;
+  buildRandCapsChecklistUI();
+
+  const styleLocked = isStyleLockedForPage(page);
+  const fatigueOn = Boolean(page.fatigueEnabled);
+  const pageNum = Math.max(1, getPageIndex(page.id) + 1);
+  const rc = getEffectiveRandCaps(page);
+  const lf = getEffectiveLineFlow(page);
+  const vm = getEffectiveVariantMeta(page);
+  const activeCount = (fatigueOn ? 1 : 0) + (rc.active ? 1 : 0) + (lf.modified ? 1 : 0) + (vm.active ? 1 : 0);
+
+  // 1. Trigger Card di Control Panel
+  if (els.btnOpenAdvance) {
+    els.btnOpenAdvance.disabled = false;
+    els.btnOpenAdvance.classList.toggle("is-active", activeCount > 0);
+  }
+  if (els.advanceTriggerSub) {
+    if (activeCount === 0) {
+      els.advanceTriggerSub.textContent = lf.isCustom
+        ? "Tangan Lelah, Kapital Acak, Alur Baris, Variasi"
+        : "Tangan Lelah, Kapital Acak";
     } else {
-      box.removeAttribute("title");
-      delete box.dataset.customLockTip;
-      box.removeAttribute("aria-disabled");
+      const parts = [];
+      if (fatigueOn) parts.push("Tangan Lelah");
+      if (rc.active) {
+        parts.push(
+          activeCount === 1 && rc.letters.length < 26
+            ? `Kapital ${rc.ratePct}% (${rc.letters.length} huruf)`
+            : `Kapital ${rc.ratePct}%`
+        );
+      }
+      if (lf.modified) parts.push(lf.pct === 0 ? "Alur Lurus" : `Alur ${lf.pct}%`);
+      if (vm.active) parts.push(`Variasi ${vm.probPct}%`);
+      els.advanceTriggerSub.textContent = parts.join(" · ");
     }
-  });
-  els.seedInput.disabled = custom || styleLocked;
-  els.btnRandomSeed.disabled = custom || styleLocked;
-  els.btnChaosAuto.disabled = custom || styleLocked;
-  if (custom) {
-    els.chaosSlider.disabled = true;
-    els.chaosSliderWrap.classList.add("disabled");
-    els.chaosValueBadge.textContent = "Nonaktif";
-    els.chaosValueBadge.classList.remove("manual");
+  }
+  if (els.advanceActiveBadge) {
+    els.advanceActiveBadge.textContent = activeCount > 0 ? `${activeCount} aktif` : "Default";
+    els.advanceActiveBadge.classList.toggle("is-on", activeCount > 0);
+  }
+
+  // 2. Header & Sync Notice di Floating Advance Window
+  if (els.advanceSyncNotice) {
+    els.advanceSyncNotice.classList.toggle("hidden", !styleLocked);
+  }
+  if (els.advanceActiveCount) {
+    els.advanceActiveCount.textContent = `${activeCount} aktif`;
+  }
+  if (els.btnResetAdvance) {
+    els.btnResetAdvance.disabled =
+      styleLocked || (activeCount === 0 && rc.ratePct === 0 && rc.letters.length === 26 && !lf.modified);
+  }
+
+  // 3. Item 1: Efek Tangan Lelah
+  if (els.fatigueToggle) {
+    els.fatigueToggle.checked = fatigueOn;
+    els.fatigueToggle.disabled = styleLocked;
+  }
+  if (els.fatigueBox) {
+    els.fatigueBox.classList.toggle("is-active", fatigueOn);
+  }
+  if (els.fatigueStateBadge) {
+    els.fatigueStateBadge.textContent = fatigueOn ? (pageNum > 1 ? `ON · Hal. ${pageNum}` : "ON") : "OFF";
+    els.fatigueStateBadge.classList.toggle("is-on", fatigueOn);
+  }
+
+  // 4. Item 2: Kapital Acak Awal Kata (Ringkasan Kartu di Advance)
+  if (els.randcapsCard) {
+    els.randcapsCard.classList.toggle("is-active", rc.active);
+  }
+  if (els.randcapsSummaryBadge) {
+    if (rc.active) {
+      els.randcapsSummaryBadge.textContent =
+        rc.letters.length === 26 ? `${rc.ratePct}% · Semua` : `${rc.ratePct}% · ${rc.letters.length} huruf`;
+      els.randcapsSummaryBadge.classList.add("is-on");
+    } else {
+      els.randcapsSummaryBadge.textContent = "OFF";
+      els.randcapsSummaryBadge.classList.remove("is-on");
+    }
+  }
+  if (els.randcapsCardHint) {
+    if (rc.active) {
+      if (rc.letters.length === 26) {
+        els.randcapsCardHint.textContent = `Semua huruf A–Z (${rc.ratePct}%)`;
+      } else {
+        const previewList = rc.letters.split("").slice(0, 8).join(", ");
+        const suffix = rc.letters.length > 8 ? ", ..." : "";
+        els.randcapsCardHint.textContent = `Huruf: ${previewList}${suffix}`;
+      }
+    } else if (rc.ratePct > 0 && rc.letters.length === 0) {
+      els.randcapsCardHint.textContent = "Pilih minimal 1 huruf di checklist";
+    } else {
+      els.randcapsCardHint.textContent = "Belum diaktifkan (0%)";
+    }
+  }
+
+  // 5. Sub-Popup: Kapital Acak Awal Kata (Slider + Preset + Checklist A-Z)
+  if (els.randcapsRateSlider) {
+    els.randcapsRateSlider.value = String(rc.ratePct);
+    els.randcapsRateSlider.style.setProperty("--range-pct", `${rc.ratePct}%`);
+    els.randcapsRateSlider.disabled = styleLocked;
+  }
+  if (els.randcapsRateBadge) {
+    const tag =
+      rc.ratePct === 0
+        ? "Nonaktif"
+        : rc.ratePct <= 25
+          ? "Jarang"
+          : rc.ratePct <= 55
+            ? "Sedang"
+            : rc.ratePct < 100
+              ? "Sering"
+              : "Selalu";
+    els.randcapsRateBadge.textContent = `${rc.ratePct}% · ${tag}`;
+    els.randcapsRateBadge.classList.toggle("manual", rc.ratePct > 0);
+  }
+  if (els.randcapsPresets) {
+    els.randcapsPresets.querySelectorAll(".randcaps-preset-btn").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.rate) === rc.ratePct);
+      btn.disabled = styleLocked;
+    });
+  }
+  if (els.randcapsLettersCount) {
+    els.randcapsLettersCount.textContent = `${rc.letters.length} / 26`;
+  }
+  if (els.randcapsBtnAll) els.randcapsBtnAll.disabled = styleLocked || rc.letters.length === 26;
+  if (els.randcapsBtnNone) els.randcapsBtnNone.disabled = styleLocked || rc.letters.length === 0;
+  if (els.randcapsLettersGrid) {
+    const allowedSet = new Set(rc.letters.split(""));
+    els.randcapsLettersGrid.querySelectorAll(".randcaps-letter-item").forEach((lbl) => {
+      const ch = lbl.dataset.letter;
+      const checked = allowedSet.has(ch);
+      lbl.classList.toggle("is-checked", checked);
+      lbl.classList.toggle("is-disabled", styleLocked);
+      const inp = lbl.querySelector("input[type='checkbox']");
+      if (inp) {
+        inp.checked = checked;
+        inp.disabled = styleLocked;
+      }
+    });
+  }
+  if (els.randcapsEmptyWarn) {
+    els.randcapsEmptyWarn.classList.toggle("hidden", !(rc.ratePct > 0 && rc.letters.length === 0));
+  }
+  if (els.randcapsFooterSummary) {
+    if (rc.active) {
+      els.randcapsFooterSummary.textContent =
+        rc.letters.length === 26
+          ? `Aktif: ${rc.ratePct}% pada semua huruf (A–Z)`
+          : `Aktif: ${rc.ratePct}% pada ${rc.letters.length} huruf dipilih`;
+    } else if (rc.ratePct > 0 && rc.letters.length === 0) {
+      els.randcapsFooterSummary.textContent = "Menunggu pilihan huruf";
+    } else {
+      els.randcapsFooterSummary.textContent = "Nonaktif (0%)";
+    }
+  }
+
+  // 6. Item 3 di Advance: Alur Naik-Turun Baris (HANYA muncul jika font custom aktif)
+  if (els.lineFlowCard) {
+    els.lineFlowCard.classList.toggle("hidden", !lf.isCustom);
+    els.lineFlowCard.classList.toggle("is-active", lf.modified);
+  }
+  if (els.lineFlowBadge && lf.isCustom) {
+    const lfTag =
+      lf.pct === 0
+        ? "Lurus"
+        : lf.pct === 50
+          ? "Default"
+          : lf.pct < 50
+            ? "Tenang"
+            : lf.pct < 100
+              ? "Dinamis"
+              : "Bebas";
+    els.lineFlowBadge.textContent = `${lf.pct}% · ${lfTag}`;
+    els.lineFlowBadge.classList.toggle("is-on", lf.modified);
+  }
+  if (els.lineFlowSlider) {
+    els.lineFlowSlider.value = String(lf.pct);
+    els.lineFlowSlider.style.setProperty("--range-pct", `${lf.pct}%`);
+    els.lineFlowSlider.disabled = styleLocked || !lf.isCustom;
+  }
+  if (els.lineFlowPresets) {
+    els.lineFlowPresets.querySelectorAll(".line-flow-preset-btn").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.lflow) === lf.pct);
+      btn.disabled = styleLocked || !lf.isCustom;
+    });
+  }
+
+  // 7. Item 4 di Advance: Variasi Bentuk Huruf (1 kontrol untuk kecil & kapital)
+  const varDisabled = styleLocked || !vm.hasVariants;
+  if (els.variantProbCard) {
+    els.variantProbCard.classList.toggle("is-active", vm.active);
+    els.variantProbCard.classList.toggle("is-unavailable", !vm.hasVariants);
+  }
+  if (els.variantProbBadge) {
+    if (!vm.hasVariants) {
+      els.variantProbBadge.textContent = "Belum ada";
+      els.variantProbBadge.classList.remove("is-on");
+    } else if (vm.active) {
+      els.variantProbBadge.textContent = `${vm.probPct}% · ${vm.count} variasi`;
+      els.variantProbBadge.classList.add("is-on");
+    } else {
+      els.variantProbBadge.textContent = "OFF";
+      els.variantProbBadge.classList.remove("is-on");
+    }
+  }
+  if (els.variantProbSlider) {
+    els.variantProbSlider.value = String(vm.probPct);
+    els.variantProbSlider.style.setProperty("--range-pct", `${vm.probPct}%`);
+    els.variantProbSlider.disabled = varDisabled;
+  }
+  if (els.variantProbPresets) {
+    els.variantProbPresets.querySelectorAll(".variant-preset-btn").forEach((btn) => {
+      btn.classList.toggle("active", vm.hasVariants && Number(btn.dataset.vprob) === vm.probPct);
+      btn.disabled = varDisabled;
+    });
+  }
+  if (els.variantProbHint) {
+    if (vm.hasVariants) {
+      const list = vm.chars.split("").slice(0, 14).join(", ");
+      const more = vm.chars.length > 14 ? ", ..." : "";
+      els.variantProbHint.textContent = `Huruf bervariasi: ${list}${more}`;
+    } else if (isCustomStyleActive(page)) {
+      els.variantProbHint.textContent = "Font custom ini belum memiliki variasi huruf (tambahkan di tahap Variasi saat buat font)";
+    } else {
+      els.variantProbHint.textContent = "Khusus font buatan sendiri yang memiliki variasi huruf";
+    }
   }
 }
 
 function updateChaosUI() {
   const page = getActivePage();
+  if (!page) return;
+  const custom = isCustomStyleActive(page);
   const styleLocked = isStyleLockedForPage(page);
-  els.chaosSlider.value = String(page.chaosSliderVal);
-  const fillPct = ((page.chaosSliderVal - 25) / 75) * 100;
-  els.chaosSlider.style.setProperty("--range-pct", `${fillPct}%`);
 
-  if (page.chaosAuto) {
-    page.chaos = 1.0;
-    els.btnChaosAuto.classList.add("active");
-    els.btnChaosAuto.setAttribute("aria-pressed", "true");
-    els.chaosBox.classList.remove("manual");
-    els.chaosSliderWrap.classList.add("disabled");
-    els.chaosSlider.disabled = true;
-    els.chaosSliderWrap.title = "Matikan tombol Auto untuk mengatur batas persentase acak";
-    els.chaosValueBadge.textContent = "Bebas · 100%";
-    els.chaosValueBadge.classList.remove("manual");
+  els.seedInput.disabled = styleLocked;
+  els.btnRandomSeed.disabled = styleLocked;
+  els.btnChaosAuto.disabled = styleLocked;
+
+  if (custom) {
+    if (els.chaosTitleLabel) els.chaosTitleLabel.textContent = "Intensitas Natural";
+    if (els.chaosTicks) {
+      els.chaosTicks.innerHTML = "<span>0% Asli Kaku</span><span>50% Natural</span><span>100% Hidup</span>";
+    }
+    els.chaosSlider.min = "0";
+    els.chaosSlider.max = "100";
+    els.chaosSlider.step = "5";
+    const sliderVal = page.customNaturalAuto ? 50 : Number(page.customNaturalVal ?? 50);
+    els.chaosSlider.value = String(sliderVal);
+    els.chaosSlider.style.setProperty("--range-pct", `${Math.max(0, Math.min(100, sliderVal))}%`);
+    page.chaos = getEffectiveChaosForPage(page);
+
+    if (page.customNaturalAuto) {
+      els.btnChaosAuto.classList.add("active");
+      els.btnChaosAuto.setAttribute("aria-pressed", "true");
+      els.btnChaosAuto.title = "Auto aktif: Ritme natural 50% (identitas huruf tetap utuh). Matikan Auto untuk geser manual 0% sampai 100%.";
+      els.chaosBox.classList.remove("manual");
+      els.chaosSliderWrap.classList.add("disabled");
+      els.chaosSlider.disabled = true;
+      els.chaosSliderWrap.title = "Matikan tombol Auto untuk mengatur tingkat natural (0% Asli Kaku hingga 100% Hidup)";
+      els.chaosValueBadge.textContent = "Natural · 50%";
+      els.chaosValueBadge.classList.remove("manual");
+    } else {
+      els.btnChaosAuto.classList.remove("active");
+      els.btnChaosAuto.setAttribute("aria-pressed", "false");
+      els.btnChaosAuto.title = "Aktifkan Auto untuk kembali ke ritme natural rekomendasi 50%";
+      els.chaosBox.classList.add("manual");
+      els.chaosSliderWrap.classList.toggle("disabled", styleLocked);
+      els.chaosSlider.disabled = styleLocked;
+      els.chaosSliderWrap.title = "Geser 0% untuk asli kaku tanpa variasi, atau naikkan untuk ritme tulisan lebih hidup";
+      const tag =
+        sliderVal === 0
+          ? "Asli Kaku"
+          : sliderVal <= 35
+            ? "Halus"
+            : sliderVal <= 75
+              ? "Natural"
+              : "Hidup";
+      els.chaosValueBadge.textContent = `${sliderVal}% · ${tag}`;
+      els.chaosValueBadge.classList.add("manual");
+    }
   } else {
-    page.chaos = page.chaosSliderVal / 100;
-    els.btnChaosAuto.classList.remove("active");
-    els.btnChaosAuto.setAttribute("aria-pressed", "false");
-    els.chaosBox.classList.add("manual");
-    els.chaosSliderWrap.classList.toggle("disabled", styleLocked);
-    els.chaosSlider.disabled = styleLocked;
-    els.chaosSliderWrap.title = "Geser untuk membatasi tingkat keacakan tulisan & penyaringan tombol Acak";
-    const tag = page.chaosSliderVal <= 40 ? "Rapi" : page.chaosSliderVal <= 75 ? "Seimbang" : "Ekstrem";
-    els.chaosValueBadge.textContent = `${page.chaosSliderVal}% · ${tag}`;
-    els.chaosValueBadge.classList.add("manual");
+    if (els.chaosTitleLabel) els.chaosTitleLabel.textContent = "Intensitas Acak";
+    if (els.chaosTicks) {
+      els.chaosTicks.innerHTML = "<span>25% Rapi</span><span>60% Seimbang</span><span>100% Ekstrem</span>";
+    }
+    els.chaosSlider.min = "25";
+    els.chaosSlider.max = "100";
+    els.chaosSlider.step = "5";
+    els.chaosSlider.value = String(page.chaosSliderVal);
+    const fillPct = ((page.chaosSliderVal - 25) / 75) * 100;
+    els.chaosSlider.style.setProperty("--range-pct", `${fillPct}%`);
+    page.chaos = getEffectiveChaosForPage(page);
+
+    if (page.chaosAuto) {
+      els.btnChaosAuto.classList.add("active");
+      els.btnChaosAuto.setAttribute("aria-pressed", "true");
+      els.btnChaosAuto.title = "Auto aktif: Acak seed bebas 100%. Matikan Auto untuk mengaktifkan batas slider.";
+      els.chaosBox.classList.remove("manual");
+      els.chaosSliderWrap.classList.add("disabled");
+      els.chaosSlider.disabled = true;
+      els.chaosSliderWrap.title = "Matikan tombol Auto untuk mengatur batas persentase acak";
+      els.chaosValueBadge.textContent = "Bebas · 100%";
+      els.chaosValueBadge.classList.remove("manual");
+    } else {
+      els.btnChaosAuto.classList.remove("active");
+      els.btnChaosAuto.setAttribute("aria-pressed", "false");
+      els.btnChaosAuto.title = "Aktifkan Auto untuk acak seed bebas 100%";
+      els.chaosBox.classList.add("manual");
+      els.chaosSliderWrap.classList.toggle("disabled", styleLocked);
+      els.chaosSlider.disabled = styleLocked;
+      els.chaosSliderWrap.title = "Geser untuk membatasi tingkat keacakan tulisan & penyaringan tombol Acak";
+      const tag = page.chaosSliderVal <= 40 ? "Rapi" : page.chaosSliderVal <= 75 ? "Seimbang" : "Ekstrem";
+      els.chaosValueBadge.textContent = `${page.chaosSliderVal}% · ${tag}`;
+      els.chaosValueBadge.classList.add("manual");
+    }
   }
-  applyCustomFontLockUI(page);
+  updateAdvanceUI(page);
 }
 
 const FILTER_LABELS = {
@@ -927,7 +1374,14 @@ function switchLeftTab(tabName) {
   els.paneFilter.classList.toggle("hidden", !isFilter);
   if (els.paneMore) els.paneMore.classList.toggle("hidden", !isMore);
 
-  if (isMore) renderMoreGrid();
+  if (isMore) {
+    renderMoreGrid();
+    requestAnimationFrame(() => {
+      if (!els.moreGrid) return;
+      const activeCard = els.moreGrid.querySelector(`.more-card[data-page-id="${state.activePageId}"]`);
+      if (activeCard) scrollMoreGridToCard(activeCard, false);
+    });
+  }
 }
 
 function hasCustomFilterActive(filterObj) {
@@ -1035,7 +1489,7 @@ function updateSyncLockUI(page = getActivePage()) {
   if (els.styleLockZone) {
     els.styleLockZone.classList.toggle("is-sync-locked", styleLocked);
     els.styleLockZone.querySelectorAll("button, input").forEach((el) => {
-      if (el === els.chaosSlider) return;
+      if (el === els.chaosSlider || el === els.btnOpenAdvance) return;
       el.disabled = styleLocked;
     });
   }
@@ -1054,6 +1508,7 @@ function updateSyncLockUI(page = getActivePage()) {
   }
 
   syncStartLineControls();
+  updateFontScaleUI(page);
   updateChaosUI();
   updateButtons();
 }
@@ -1098,11 +1553,19 @@ function doesPageMatchLeader(page, leader, kind) {
   }
   return (
     page.styleName === leader.styleName &&
+    getEffectiveFontScale(page).pct === getEffectiveFontScale(leader).pct &&
     page.inkWeight === leader.inkWeight &&
     String(page.inkColor || "").toLowerCase() === String(leader.inkColor || "").toLowerCase() &&
     String(page.seedInput ?? "") === String(leader.seedInput ?? "") &&
     Boolean(page.chaosAuto) === Boolean(leader.chaosAuto) &&
-    (page.chaosAuto || page.chaosSliderVal === leader.chaosSliderVal)
+    (page.chaosAuto || page.chaosSliderVal === leader.chaosSliderVal) &&
+    Boolean(page.customNaturalAuto) === Boolean(leader.customNaturalAuto) &&
+    (page.customNaturalAuto || page.customNaturalVal === leader.customNaturalVal) &&
+    Boolean(page.fatigueEnabled) === Boolean(leader.fatigueEnabled) &&
+    Number(page.randCapsRate || 0) === Number(leader.randCapsRate || 0) &&
+    normalizeRandCapsLetters(page.randCapsLetters) === normalizeRandCapsLetters(leader.randCapsLetters) &&
+    Number(page.lineFlow ?? 50) === Number(leader.lineFlow ?? 50) &&
+    Number(page.variantProb ?? 50) === Number(leader.variantProb ?? 50)
   );
 }
 
@@ -1132,10 +1595,7 @@ function copyPaperFields(src, dst, fromSync = true) {
 
 function resetPaperFieldsToBlank(dst, fromCleanSetup = false) {
   if (!dst) return;
-  if (dst._liveTimer) {
-    clearTimeout(dst._liveTimer);
-    dst._liveTimer = null;
-  }
+  abortPageLiveRender(dst, true);
   if (dst.text && dst.text.trim() && !dst.queuedOverflowText) {
     dst.queuedOverflowText = dst.text;
     dst.text = "";
@@ -1149,8 +1609,9 @@ function resetPaperFieldsToBlank(dst, fromCleanSetup = false) {
   dst.stats = null;
   dst._paperFromSync = false;
   dst._detectInFlight = false;
-  dst._liveInFlight = false;
   dst._livePending = false;
+  dst._liveQueued = false;
+  pumpLiveRenderQueue();
 }
 
 function collapseDetachedOverflowPages() {
@@ -1169,10 +1630,7 @@ function collapseDetachedOverflowPages() {
         prev.text = "";
         if (cur.flowFromPrev) prev.flowFromPrev = true;
       }
-      if (cur._liveTimer) {
-        clearTimeout(cur._liveTimer);
-        cur._liveTimer = null;
-      }
+      abortPageLiveRender(cur, true);
       if (state.activePageId === cur.id) {
         state.activePageId = prev.id;
       }
@@ -1196,10 +1654,7 @@ function collapseDetachedOverflowPages() {
       cur.autoOverflow = true;
       cur._lostSyncedPaper = false;
     } else if (cur.autoOverflow || cur._lostSyncedPaper) {
-      if (cur._liveTimer) {
-        clearTimeout(cur._liveTimer);
-        cur._liveTimer = null;
-      }
+      abortPageLiveRender(cur, true);
       if (state.activePageId === cur.id) {
         state.activePageId = prev.id;
       }
@@ -1211,26 +1666,44 @@ function collapseDetachedOverflowPages() {
 function copyStyleFields(src, dst, fromSync = true) {
   if (!src || !dst || src.id === dst.id) return;
   dst.styleName = src.styleName;
+  dst.fontScale = getEffectiveFontScale(src).pct;
   dst.inkWeight = src.inkWeight;
   dst.inkColor = src.inkColor;
   dst.seedInput = src.seedInput;
   dst.implicitSeed = src.implicitSeed;
   dst.chaosAuto = src.chaosAuto;
   dst.chaosSliderVal = src.chaosSliderVal;
-  dst.chaos = src.chaos;
+  dst.customNaturalAuto = src.customNaturalAuto;
+  dst.customNaturalVal = src.customNaturalVal;
+  dst.fatigueEnabled = Boolean(src.fatigueEnabled);
+  dst.randCapsRate = Number(src.randCapsRate || 0);
+  dst.randCapsLetters = normalizeRandCapsLetters(
+    src.randCapsLetters === undefined || src.randCapsLetters === null ? ALL_AZ_LETTERS : src.randCapsLetters
+  );
+  dst.lineFlow = src.lineFlow === undefined || src.lineFlow === null ? 50 : Number(src.lineFlow);
+  dst.variantProb = src.variantProb === undefined || src.variantProb === null ? 50 : Number(src.variantProb);
+  dst.chaos = getEffectiveChaosForPage(dst);
   dst._styleFromSync = Boolean(fromSync);
 }
 
 function resetStyleFieldsToDefault(dst) {
   if (!dst) return;
   dst.styleName = state.defaultStyleName || "casual";
+  dst.fontScale = 100;
   dst.inkWeight = "normal";
   dst.inkColor = "#141450";
   dst.seedInput = "";
   dst.implicitSeed = Math.floor(Math.random() * 999999);
   dst.chaosAuto = true;
   dst.chaosSliderVal = 65;
-  dst.chaos = 1.0;
+  dst.customNaturalAuto = true;
+  dst.customNaturalVal = 50;
+  dst.fatigueEnabled = false;
+  dst.randCapsRate = 0;
+  dst.randCapsLetters = ALL_AZ_LETTERS;
+  dst.lineFlow = 50;
+  dst.variantProb = 50;
+  dst.chaos = getEffectiveChaosForPage(dst);
   dst._styleFromSync = false;
 }
 
@@ -1288,13 +1761,14 @@ function scheduleFollowersRender(followerIds, delayMs = 90) {
   const uniqueIds = followerIds.filter(Boolean);
   if (!uniqueIds.length) return;
   const leader = state.pages[0];
-  uniqueIds.forEach((pid, idx) => {
+  const baseDelay = Math.max(delayMs, 95);
+  uniqueIds.forEach((pid) => {
     const p = getPageById(pid);
     if (!p) return;
     if (p.paperId) {
       promoteOverflowIntoUploadedPage(p);
       if (p.text.trim() || hasCustomFilterActive(p.filter) || p._livePending) {
-        triggerLiveRenderForPage(pid, Math.max(delayMs, 40) + idx * 55);
+        triggerLiveRenderForPage(pid, baseDelay);
       }
     } else if (p.file && !p._detectInFlight) {
       const waitsForLeaderDetect = Boolean(
@@ -1913,6 +2387,7 @@ function syncDomFromActivePage() {
 
   // Style (primary + More font card)
   syncStyleSelectionUI(page);
+  updateFontScaleUI(page);
 
   // Ink weight
   els.weightGroup.querySelectorAll(".pill").forEach((p) => {
@@ -1954,6 +2429,38 @@ function syncDomFromActivePage() {
 
 // ── Multi-Page Management (More Tab & Right Scroll Stack) ────────────────────
 
+function scrollMoreGridToCard(card, smooth = true) {
+  if (!card || !els.moreGrid) return;
+  const container = els.moreGrid;
+  if (container.scrollHeight <= container.clientHeight + 2) return;
+  const cRect = container.getBoundingClientRect();
+  const kRect = card.getBoundingClientRect();
+  const pad = 8;
+  let nextTop = container.scrollTop;
+  if (kRect.top < cRect.top + pad) {
+    nextTop += kRect.top - (cRect.top + pad);
+  } else if (kRect.bottom > cRect.bottom - pad) {
+    nextTop += kRect.bottom - (cRect.bottom - pad);
+  } else {
+    return;
+  }
+  const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+  container.scrollTo({
+    top: Math.max(0, Math.min(nextTop, maxTop)),
+    behavior: smooth ? "smooth" : "auto",
+  });
+}
+
+function syncMoreGridActiveHighlight(activePageId) {
+  if (!els.moreGrid) return false;
+  const cards = els.moreGrid.querySelectorAll(".more-card[data-page-id]");
+  if (cards.length !== state.pages.length) return false;
+  cards.forEach((c) => {
+    c.classList.toggle("active", c.dataset.pageId === activePageId);
+  });
+  return true;
+}
+
 function selectPage(pageId, opts = {}) {
   const target = getPageById(pageId);
   if (!target) return;
@@ -1972,7 +2479,9 @@ function selectPage(pageId, opts = {}) {
   }
   state.activePageId = target.id;
   syncDomFromActivePage();
-  renderMoreGrid();
+  if (!(fromScrollSpy && syncMoreGridActiveHighlight(target.id))) {
+    renderMoreGrid();
+  }
 
   if (scrollRight && state.pages.length > 1) {
     scrollRightPreviewToPage(target.id, opts.smooth !== false);
@@ -1980,24 +2489,14 @@ function selectPage(pageId, opts = {}) {
   if (syncMoreScroll && state.leftTab === "more" && els.moreGrid) {
     requestAnimationFrame(() => {
       const card = els.moreGrid.querySelector(`.more-card[data-page-id="${target.id}"]`);
-      if (card && typeof card.scrollIntoView === "function") {
-        card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      if (card) {
+        scrollMoreGridToCard(card, true);
       }
     });
   }
 }
 
 function addNewBlankPage(opts = {}) {
-  if (state.pages.length >= MAX_PAGES) {
-    if (!opts.silentLimit) {
-      showErrorModal(
-        "Batas Halaman Tercapai",
-        `Maksimal ${MAX_PAGES} lembar kertas per sesi agar proses ekspor tetap ringan dan stabil.`
-      );
-    }
-    return null;
-  }
-
   const newPage = createBlankPage(
     state.defaultStyleName,
     state.applyFilterAll ? state.globalFilter : null
@@ -2034,10 +2533,7 @@ function deletePage(pageId) {
   if (idx === -1) return;
 
   const target = state.pages[idx];
-  if (target._liveTimer) {
-    clearTimeout(target._liveTimer);
-    target._liveTimer = null;
-  }
+  abortPageLiveRender(target, true);
   target.file = null;
   target.previews = { result: null, lines: null, paper: null };
   target.stats = null;
@@ -2052,6 +2548,7 @@ function deletePage(pageId) {
 
   state.pages.splice(idx, 1);
   reconcileSyncLeaderAfterReorder();
+  refreshFatiguePagesAfterOrderChange();
 
   if (state.activePageId === pageId) {
     const nextIdx = Math.min(idx, state.pages.length - 1);
@@ -2065,6 +2562,15 @@ function deletePage(pageId) {
   }
   setLiveSyncing(hasAnyPageProcessing(), hasAnyPageProcessing());
   renderMoreGrid();
+  pumpLiveRenderQueue();
+}
+
+function refreshFatiguePagesAfterOrderChange() {
+  state.pages.forEach((p, idx) => {
+    if (p.fatigueEnabled && p.paperId && p.text && p.text.trim() && p._lastRenderedPageIdx !== idx) {
+      triggerLiveRenderForPage(p.id, 60);
+    }
+  });
 }
 
 function movePageInOrder(draggedId, targetId) {
@@ -2076,6 +2582,7 @@ function movePageInOrder(draggedId, targetId) {
   const [moved] = state.pages.splice(fromIdx, 1);
   state.pages.splice(toIdx, 0, moved);
   reconcileSyncLeaderAfterReorder();
+  refreshFatiguePagesAfterOrderChange();
   updateTriSyncUI();
   renderPreviewStack();
   renderMoreGrid();
@@ -2093,6 +2600,7 @@ function renderMoreGrid() {
   }
   updateApplyAllUI();
 
+  const prevMoreScrollTop = els.moreGrid.scrollTop;
   els.moreGrid.innerHTML = "";
   const canDelete = state.pages.length > 1;
 
@@ -2140,6 +2648,7 @@ function renderMoreGrid() {
       const img = document.createElement("img");
       img.src = previewSrc;
       img.alt = `Pratinjau halaman ${idx + 1}`;
+      img.decoding = "async";
       thumb.appendChild(img);
     } else {
       const queued = (page.queuedOverflowText || page.text || "").trim();
@@ -2244,28 +2753,28 @@ function renderMoreGrid() {
     els.moreGrid.appendChild(card);
   });
 
-  // Add (+) card in grid slot
-  const atLimit = state.pages.length >= MAX_PAGES;
+  // Add (+) card in grid slot (tanpa batas jumlah halaman)
   const addCard = document.createElement("button");
   addCard.type = "button";
   addCard.id = "btn-add-page";
   addCard.className = "more-add-card";
-  addCard.disabled = atLimit;
-  addCard.title = atLimit
-    ? `Batas maksimal ${MAX_PAGES} kertas tercapai`
-    : "Tambah lembar kertas baru yang independen";
+  addCard.title = "Tambah lembar kertas baru yang independen";
   addCard.innerHTML = `
     <span class="more-add-plus" aria-hidden="true">
       <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9">
         <path d="M8 3.2v9.6M3.2 8h9.6" stroke-linecap="round" />
       </svg>
     </span>
-    <span class="more-add-label">${atLimit ? `Maksimal ${MAX_PAGES} Kertas` : "Tambah Kertas"}</span>
+    <span class="more-add-label">Tambah Kertas</span>
   `;
-  if (!atLimit) {
-    addCard.addEventListener("click", () => addNewBlankPage());
-  }
+  addCard.addEventListener("click", () => addNewBlankPage());
   els.moreGrid.appendChild(addCard);
+  if (prevMoreScrollTop > 0) {
+    els.moreGrid.scrollTop = Math.min(
+      prevMoreScrollTop,
+      Math.max(0, els.moreGrid.scrollHeight - els.moreGrid.clientHeight)
+    );
+  }
 }
 
 // ── File Upload & Clear (Isolated / Synced via Page #1) ──────────────────────
@@ -2283,6 +2792,7 @@ function clearUploadedFile(targetPageId = null) {
   }
   setLiveSyncing(hasAnyPageProcessing(), hasAnyPageProcessing());
   renderMoreGrid();
+  pumpLiveRenderQueue();
 }
 
 function setFile(file) {
@@ -2523,7 +3033,8 @@ function handleRenderLiveFlowResult(latest, reqText, reqGen, data) {
           (!nextPage.file || nextPage._paperFromSync)));
 
     if (!canReuseNext) {
-      if (state.pages.length >= MAX_PAGES) {
+      // Cegah loop tak berujung jika kertas tidak memiliki baris tulis sama sekali (fitted kosong)
+      if (!hasPrintableHandwritingText(fittedTxt) && overflowTxt.trim() === reqText.trim()) {
         return;
       }
       nextPage = addNewBlankPage({
@@ -2789,12 +3300,152 @@ async function detectPaperForPage(pageId, showSpinner = true, triggerPill = null
     if (state.leftTab === "more") {
       renderMoreGrid();
     }
+    pumpLiveRenderQueue();
+    notifyIdleWaitersIfSettled();
+  }
+}
+
+// ── Priority Global Render Queue + AbortController + Anti-Flicker ────────────
+
+const MAX_CONCURRENT_LIVE_RENDERS = 3;
+const liveRenderQueue = new Set();
+let liveRenderActiveCount = 0;
+const liveRenderMetrics = {
+  maxConcurrent: MAX_CONCURRENT_LIVE_RENDERS,
+  peakActiveCount: 0,
+  abortedCount: 0,
+  staleSkippedCount: 0,
+};
+const liveIdleWaiters = [];
+
+function notifyIdleWaitersIfSettled() {
+  if (liveIdleWaiters.length === 0) return;
+  if (hasAnyPageProcessing()) return;
+  while (liveIdleWaiters.length > 0) {
+    const fn = liveIdleWaiters.shift();
+    try {
+      fn();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function abortPageLiveRender(page, dropQueue = false) {
+  if (!page) return;
+  page._liveEpoch = (page._liveEpoch || 0) + 1;
+  if (page._liveTimer) {
+    clearTimeout(page._liveTimer);
+    page._liveTimer = null;
+  }
+  if (dropQueue) {
+    liveRenderQueue.delete(page.id);
+    page._liveQueued = false;
+    page._livePending = false;
+  }
+  if (page._liveAbortController) {
+    const ctrl = page._liveAbortController;
+    page._liveAbortController = null;
+    try {
+      ctrl.abort();
+      liveRenderMetrics.abortedCount += 1;
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function isUpstreamOverflowBusy(pageIdx) {
+  if (pageIdx <= 0) return false;
+  const cur = state.pages[pageIdx];
+  if (!cur || !cur.flowFromPrev) return false;
+  const prev = state.pages[pageIdx - 1];
+  if (!prev) return false;
+  return Boolean(
+    prev._detectInFlight ||
+      prev._liveInFlight ||
+      prev._livePending ||
+      prev._liveQueued ||
+      prev._liveTimer
+  );
+}
+
+function pickNextQueuedPageId() {
+  if (liveRenderQueue.size === 0) return null;
+  const activeIdx = Math.max(0, getPageIndex(state.activePageId));
+  let bestId = null;
+  let bestScore = Infinity;
+  let fallbackLowestIdx = Infinity;
+  let fallbackId = null;
+
+  for (const pid of Array.from(liveRenderQueue)) {
+    const p = getPageById(pid);
+    if (!p || !p.paperId || p._liveInFlight) {
+      liveRenderQueue.delete(pid);
+      if (p) p._liveQueued = false;
+      continue;
+    }
+    const idx = getPageIndex(pid);
+    if (idx < 0) {
+      liveRenderQueue.delete(pid);
+      p._liveQueued = false;
+      continue;
+    }
+    if (idx < fallbackLowestIdx) {
+      fallbackLowestIdx = idx;
+      fallbackId = pid;
+    }
+    if (isUpstreamOverflowBusy(idx)) {
+      continue;
+    }
+    let score;
+    if (pid === state.activePageId) {
+      score = -1;
+    } else if (p.flowFromPrev) {
+      // Halaman berantai overflow diprioritaskan urut dari atas ke bawah agar tidak tarik-ulur
+      score = 1 + idx;
+    } else {
+      score = Math.abs(idx - activeIdx) * 2 + (idx < activeIdx ? 0 : 1);
+    }
+    if (score < bestScore) {
+      bestScore = score;
+      bestId = pid;
+    }
+  }
+
+  // Pengaman anti-deadlock mutlak: bila tak ada slot aktif & tak ada timer/deteksi upstream, jalankan indeks terkecil
+  if (!bestId && fallbackId && liveRenderActiveCount === 0) {
+    const anyUpstreamTrigger = state.pages.some((p) => Boolean(p._detectInFlight || p._liveTimer));
+    if (!anyUpstreamTrigger) {
+      return fallbackId;
+    }
+  }
+  return bestId;
+}
+
+function pumpLiveRenderQueue() {
+  while (liveRenderActiveCount < MAX_CONCURRENT_LIVE_RENDERS && liveRenderQueue.size > 0) {
+    const nextId = pickNextQueuedPageId();
+    if (!nextId) break;
+    liveRenderQueue.delete(nextId);
+    const p = getPageById(nextId);
+    if (!p || !p.paperId || p._liveInFlight) {
+      if (p) p._liveQueued = false;
+      continue;
+    }
+    p._liveQueued = false;
+    runQueuedLiveRenderForPage(nextId);
+  }
+  if (!hasAnyPageProcessing()) {
+    notifyIdleWaitersIfSettled();
   }
 }
 
 function triggerLiveRenderForPage(pageId, delayMs = 45) {
   const page = getPageById(pageId);
   if (!page) return;
+  page._liveEpoch = (page._liveEpoch || 0) + 1;
+
   if (!page.paperId) {
     if (page.file && page._detectInFlight) {
       page._livePending = true;
@@ -2807,9 +3458,27 @@ function triggerLiveRenderForPage(pageId, delayMs = 45) {
     page._liveTimer = null;
   }
 
+  // Jika halaman ini sedang merender request lama, batalkan langsung via AbortController
+  if (page._liveInFlight) {
+    page._livePending = true;
+    if (page._liveAbortController) {
+      const ctrl = page._liveAbortController;
+      page._liveAbortController = null;
+      try {
+        ctrl.abort();
+        liveRenderMetrics.abortedCount += 1;
+      } catch {
+        /* ignore */
+      }
+    }
+    setLiveSyncing(true);
+    return;
+  }
+
   if (delayMs <= 0) {
     flushLiveRenderForPage(pageId);
   } else {
+    setLiveSyncing(true);
     page._liveTimer = setTimeout(() => {
       const p = getPageById(pageId);
       if (p) p._liveTimer = null;
@@ -2833,17 +3502,42 @@ function appendFilterParamsFromObj(fd, filterObj) {
   fd.append("filter_saturation", String(f.saturation ?? 0.0));
 }
 
-async function flushLiveRenderForPage(pageId) {
+function flushLiveRenderForPage(pageId) {
   const page = getPageById(pageId);
   if (!page || !page.paperId) return;
 
   if (page._liveInFlight) {
     page._livePending = true;
-    if (page._livePromise) return page._livePromise;
-    return;
+    if (page._liveAbortController) {
+      const ctrl = page._liveAbortController;
+      page._liveAbortController = null;
+      try {
+        ctrl.abort();
+        liveRenderMetrics.abortedCount += 1;
+      } catch {
+        /* ignore */
+      }
+    }
+    return page._livePromise;
   }
 
+  liveRenderQueue.add(pageId);
+  page._liveQueued = true;
+  setLiveSyncing(true);
+  pumpLiveRenderQueue();
+  return page._livePromise || Promise.resolve();
+}
+
+function runQueuedLiveRenderForPage(pageId) {
+  const page = getPageById(pageId);
+  if (!page || !page.paperId || page._liveInFlight) return;
+
   page._liveInFlight = true;
+  page._liveQueued = false;
+  liveRenderActiveCount += 1;
+  if (liveRenderActiveCount > liveRenderMetrics.peakActiveCount) {
+    liveRenderMetrics.peakActiveCount = liveRenderActiveCount;
+  }
   setLiveSyncing(true);
   renderPreviewStack();
   if (state.leftTab === "more") {
@@ -2851,6 +3545,7 @@ async function flushLiveRenderForPage(pageId) {
   }
 
   const runner = (async () => {
+    let reenqueueOnExit = false;
     try {
       while (true) {
         const cur = getPageById(pageId);
@@ -2858,6 +3553,7 @@ async function flushLiveRenderForPage(pageId) {
         const reqPaperId = cur.paperId;
         const reqText = cur.text;
         const reqGen = cur._renderGen;
+        const reqEpoch = cur._liveEpoch || 0;
         cur._livePending = false;
 
         const curIdx = getPageIndex(cur.id);
@@ -2868,6 +3564,15 @@ async function flushLiveRenderForPage(pageId) {
             : "";
         const sendJoiner = nextPage && nextPage.flowJoiner === "\n" ? "\n" : " ";
 
+        const effChaos = getEffectiveChaosForPage(cur);
+        cur.chaos = effChaos;
+        const effPageIdx = Math.max(0, curIdx);
+        cur._lastRenderedPageIdx = effPageIdx;
+        const rc = getEffectiveRandCaps(cur);
+        const vm = getEffectiveVariantMeta(cur);
+        const fs = getEffectiveFontScale(cur);
+        const lf = getEffectiveLineFlow(cur);
+
         const fd = new FormData();
         fd.append("paper_id", reqPaperId);
         fd.append("text", reqText);
@@ -2875,7 +3580,14 @@ async function flushLiveRenderForPage(pageId) {
         fd.append("ink_color", cur.inkColor);
         fd.append("ink_weight", cur.inkWeight);
         fd.append("table_border", cur.tableBorder || "grid");
-        fd.append("chaos", String(cur.chaos));
+        fd.append("chaos", String(effChaos));
+        fd.append("fatigue", cur.fatigueEnabled ? "true" : "false");
+        fd.append("page_index", String(effPageIdx));
+        fd.append("rand_caps_rate", String(rc.active ? rc.rateUnit : 0));
+        fd.append("rand_caps_letters", rc.active ? rc.letters : "");
+        fd.append("variant_prob", String(vm.active ? vm.probUnit : 0));
+        fd.append("font_scale", String(fs.unit));
+        fd.append("line_flow", String(lf.unit));
         appendFilterParamsFromObj(fd, cur.filter);
         fd.append("start_line", String(clampStartLine(cur.startLine, cur)));
         fd.append("seed", getEffectiveSeedForPage(cur));
@@ -2887,20 +3599,90 @@ async function flushLiveRenderForPage(pageId) {
           fd.append("cont_indent", String(cur.contIndent));
         }
 
-        const res = await fetch("/api/render-live", {
-          method: "POST",
-          body: fd,
-        });
-        const data = await res.json();
+        const ctrl = new AbortController();
+        cur._liveAbortController = ctrl;
+        let res;
+        try {
+          res = await fetch("/api/render-live", {
+            method: "POST",
+            body: fd,
+            signal: ctrl.signal,
+          });
+        } catch (fetchErr) {
+          const afterAbort = getPageById(pageId);
+          if (afterAbort && afterAbort._liveAbortController === ctrl) {
+            afterAbort._liveAbortController = null;
+          }
+          if (ctrl.signal.aborted || isAbortError(fetchErr)) {
+            if (afterAbort && afterAbort.paperId && (afterAbort._livePending || afterAbort._liveEpoch !== reqEpoch)) {
+              // Bila halaman ini menunggu upstream overflow, kembalikan ke antrean agar urut rapi
+              const aIdx = getPageIndex(pageId);
+              if (isUpstreamOverflowBusy(aIdx)) {
+                reenqueueOnExit = true;
+                break;
+              }
+              continue;
+            }
+            break;
+          }
+          throw fetchErr;
+        }
+
+        const latestBeforeJson = getPageById(pageId);
+        if (latestBeforeJson && latestBeforeJson._liveAbortController === ctrl) {
+          latestBeforeJson._liveAbortController = null;
+        }
+        if (ctrl.signal.aborted) {
+          if (latestBeforeJson && latestBeforeJson.paperId && (latestBeforeJson._livePending || latestBeforeJson._liveEpoch !== reqEpoch)) {
+            continue;
+          }
+          break;
+        }
+
+        let data = {};
+        try {
+          data = await res.json();
+        } catch (jsonErr) {
+          if (ctrl.signal.aborted || isAbortError(jsonErr)) {
+            const afterJ = getPageById(pageId);
+            if (afterJ && afterJ.paperId && (afterJ._livePending || afterJ._liveEpoch !== reqEpoch)) {
+              const jIdx = getPageIndex(pageId);
+              if (isUpstreamOverflowBusy(jIdx)) {
+                reenqueueOnExit = true;
+                break;
+              }
+              continue;
+            }
+            break;
+          }
+          data = {};
+        }
+
+        if (ctrl.signal.aborted) {
+          const afterA = getPageById(pageId);
+          if (afterA && afterA.paperId && (afterA._livePending || afterA._liveEpoch !== reqEpoch)) {
+            const aIdx = getPageIndex(pageId);
+            if (isUpstreamOverflowBusy(aIdx)) {
+              reenqueueOnExit = true;
+              break;
+            }
+            continue;
+          }
+          break;
+        }
 
         const latest = getPageById(pageId);
         if (!latest) break;
         if (latest.paperId !== reqPaperId) {
-          if (latest._livePending) continue;
+          if (latest.paperId && (latest._livePending || latest._liveEpoch !== reqEpoch)) continue;
           break;
         }
 
         if (!res.ok) {
+          if (res.status === 499) {
+            if (latest._livePending || latest._liveEpoch !== reqEpoch) continue;
+            break;
+          }
           if (res.status === 404 && latest.file) {
             latest._liveInFlight = false;
             latest._livePromise = null;
@@ -2910,12 +3692,37 @@ async function flushLiveRenderForPage(pageId) {
           throw new Error(data.detail || "Gagal render live");
         }
 
+        // Anti-flicker: jangan tempel gambar/stats dari setting basi bila sudah ada perubahan baru
+        if (latest._liveEpoch !== reqEpoch || latest._livePending) {
+          liveRenderMetrics.staleSkippedCount += 1;
+          const lIdx = getPageIndex(pageId);
+          if (isUpstreamOverflowBusy(lIdx)) {
+            reenqueueOnExit = true;
+            break;
+          }
+          continue;
+        }
+
         latest.previews.result = `data:image/jpeg;base64,${data.preview_b64}`;
         latest.activeTab = "result";
 
+        const latestChaos = getEffectiveChaosForPage(latest);
         const modeLabel = isCustomStyleActive(latest)
-          ? "Asli (Font Sendiri)"
-          : `Acak ${latest.chaosAuto ? "Auto" : `${Math.round(latest.chaos * 100)}%`}`;
+          ? latest.customNaturalAuto
+            ? "Natural 50%"
+            : latestChaos <= 0.001
+              ? "Asli Kaku 0%"
+              : `Natural ${Math.round(latestChaos * 100)}%`
+          : `Acak ${latest.chaosAuto ? "Auto" : `${Math.round(latestChaos * 100)}%`}`;
+        const fatigueInfo = latest.fatigueEnabled ? " · Tangan Lelah" : "";
+        const rcLatest = getEffectiveRandCaps(latest);
+        const capsInfo = rcLatest.active ? ` · Kapital ${rcLatest.ratePct}%` : "";
+        const lfLatest = getEffectiveLineFlow(latest);
+        const flowInfo = lfLatest.modified ? (lfLatest.pct === 0 ? " · Alur Lurus" : ` · Alur ${lfLatest.pct}%`) : "";
+        const vmLatest = getEffectiveVariantMeta(latest);
+        const varInfo = vmLatest.active ? ` · Variasi ${vmLatest.probPct}%` : "";
+        const fsLatest = getEffectiveFontScale(latest);
+        const sizeInfo = fsLatest.modified ? ` · Ukuran ${fsLatest.pct}%` : "";
         const f = latest.filter;
         const filterInfo =
           f.paperFilter !== "none"
@@ -2926,7 +3733,7 @@ async function flushLiveRenderForPage(pageId) {
         latest.stats = {
           linesText: `Baris: ${data.lines_filled} / ${data.lines_detected}`,
           confText: `${(data.paper_method || "cv").toUpperCase()} · ${Math.round(data.paper_confidence * 100)}%`,
-          styleText: `Style: ${state.styleNameById[data.style_used] || data.style_used} · ${data.ink_weight || latest.inkWeight} · ${modeLabel}${filterInfo}`,
+          styleText: `Style: ${state.styleNameById[data.style_used] || data.style_used} · ${data.ink_weight || latest.inkWeight}${sizeInfo} · ${modeLabel}${fatigueInfo}${capsInfo}${flowInfo}${varInfo}${filterInfo}`,
         };
 
         handleRenderLiveFlowResult(latest, reqText, reqGen, data);
@@ -2938,26 +3745,49 @@ async function flushLiveRenderForPage(pageId) {
         } else {
           renderPreviewStack();
         }
-        renderMoreGrid();
+        if (state.leftTab === "more") {
+          renderMoreGrid();
+        } else if (els.morePageCount) {
+          const readyCount = getReadyPagesForExport().length;
+          els.morePageCount.textContent =
+            readyCount !== state.pages.length
+              ? `${state.pages.length} slot (${readyCount} siap)`
+              : `${state.pages.length} halaman`;
+        }
 
-        if (!latest._livePending) break;
+        if (!latest._livePending && latest._liveEpoch === reqEpoch) break;
       }
     } catch (err) {
-      if (state.activePageId === pageId) {
+      if (!isAbortError(err) && state.activePageId === pageId) {
         showError(err.message);
       }
     } finally {
+      liveRenderActiveCount = Math.max(0, liveRenderActiveCount - 1);
       const p = getPageById(pageId);
-      if (p && p._livePromise === runner) {
+      if (p && (!p._livePromise || p._livePromise === runner)) {
         p._liveInFlight = false;
         p._livePromise = null;
-        p._livePending = false;
+        p._liveAbortController = null;
+        if (reenqueueOnExit && p.paperId) {
+          p._livePending = false;
+          liveRenderQueue.add(p.id);
+          p._liveQueued = true;
+        } else if (p._livePending && p.paperId) {
+          p._livePending = false;
+          liveRenderQueue.add(p.id);
+          p._liveQueued = true;
+        } else {
+          p._livePending = false;
+        }
       }
-      setLiveSyncing(hasAnyPageProcessing(), hasAnyPageProcessing());
+      pumpLiveRenderQueue();
+      const stillBusy = hasAnyPageProcessing();
+      setLiveSyncing(stillBusy, stillBusy);
       renderPreviewStack();
       if (state.leftTab === "more") {
         renderMoreGrid();
       }
+      notifyIdleWaitersIfSettled();
     }
   })();
 
@@ -3071,6 +3901,7 @@ function closeDownloadModal() {
 }
 
 const DL_STAGE_LABELS = {
+  sync: "Sinkronisasi",
   init: "Memulai",
   render: "Render Tinta",
   composite: "Komposisi",
@@ -3369,18 +4200,52 @@ async function downloadFileWithProgress(url, downloadName, onProgress, session =
   }
 }
 
+async function waitForAllPagesSettled(session, onProgress) {
+  let stableSince = null;
+  while (true) {
+    if (session && (session.cancelled || (session.controller && session.controller.signal.aborted))) {
+      throw createExportCancelledError();
+    }
+    const busy = getSyncingPagesSnapshot();
+    if (busy.length === 0) {
+      if (stableSince === null) {
+        stableSince = performance.now();
+      } else if (performance.now() - stableSince >= 130) {
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 45));
+      continue;
+    }
+    stableSince = null;
+    if (typeof onProgress === "function") {
+      onProgress(
+        4,
+        `Menunggu sinkronisasi & tata letak selesai (${busy.length} halaman tersisa)...`,
+        "sync"
+      );
+    }
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        resolve();
+      };
+      const t = setTimeout(finish, 180);
+      liveIdleWaiters.push(finish);
+    });
+  }
+}
+
 async function downloadAsImage() {
   if (state.downloadInFlight) return;
-  if (checkAndBlockDownloadIfSyncing()) {
-    closeDownloadModal();
-    return;
-  }
-
-  const readyPages = getReadyPagesForExport();
-  if (readyPages.length === 0) return;
 
   const selected = getSelectedFormats();
   if (selected.length === 0) return;
+
+  const initiallyBusy = hasAnyPageProcessing();
+  if (!initiallyBusy && getReadyPagesForExport().length === 0) return;
 
   showDownloadError(null);
   state.downloadInFlight = true;
@@ -3400,14 +4265,31 @@ async function downloadAsImage() {
   els.btnCloseDownload.disabled = true;
 
   const fmtNames = selected.map((f) => f.toUpperCase()).join(" + ");
-  const metaText = readyPages.length > 1
-    ? `${readyPages.length} Halaman · ${fmtNames}`
-    : `1 Halaman · ${fmtNames}`;
-  openDownloadProgressModal(metaText);
+  const initReady = getReadyPagesForExport();
+  const initMetaText = initiallyBusy
+    ? `Menyinkronkan halaman · ${fmtNames}`
+    : initReady.length > 1
+      ? `${initReady.length} Halaman · ${fmtNames}`
+      : `1 Halaman · ${fmtNames}`;
+  openDownloadProgressModal(initMetaText);
 
   let ok = false;
   let cancelled = false;
   try {
+    // Auto-wait end-to-end: pastikan seluruh antrean sync/overflow/render selesai 100% sebelum ekspor
+    if (hasAnyPageProcessing()) {
+      await waitForAllPagesSettled(session, updateDownloadProgress);
+    }
+
+    const readyPages = getReadyPagesForExport();
+    if (readyPages.length === 0) {
+      throw new Error("Belum ada halaman kertas yang siap diekspor.");
+    }
+    if (els.downloadProgressMeta) {
+      els.downloadProgressMeta.textContent =
+        readyPages.length > 1 ? `${readyPages.length} Halaman · ${fmtNames}` : `1 Halaman · ${fmtNames}`;
+    }
+
     let url;
     let downloadName;
 
@@ -3429,8 +4311,19 @@ async function downloadAsImage() {
         fd.append("style_name", p.styleName);
         fd.append("ink_color", p.inkColor);
         fd.append("ink_weight", p.inkWeight);
+        const rcSingle = getEffectiveRandCaps(p);
+        const vmSingle = getEffectiveVariantMeta(p);
+        const fsSingle = getEffectiveFontScale(p);
+        const lfSingle = getEffectiveLineFlow(p);
         fd.append("table_border", p.tableBorder || "grid");
-        fd.append("chaos", String(p.chaos));
+        fd.append("chaos", String(getEffectiveChaosForPage(p)));
+        fd.append("fatigue", p.fatigueEnabled ? "true" : "false");
+        fd.append("page_index", String(Math.max(0, getPageIndex(p.id))));
+        fd.append("rand_caps_rate", String(rcSingle.active ? rcSingle.rateUnit : 0));
+        fd.append("rand_caps_letters", rcSingle.active ? rcSingle.letters : "");
+        fd.append("variant_prob", String(vmSingle.active ? vmSingle.probUnit : 0));
+        fd.append("font_scale", String(fsSingle.unit));
+        fd.append("line_flow", String(lfSingle.unit));
         appendFilterParamsFromObj(fd, p.filter);
         fd.append("paper_mode", p.mode);
         fd.append("crop_paper", p.cropMode === "original" ? "false" : "true");
@@ -3491,7 +4384,14 @@ async function downloadAsImage() {
             ink_color: p.inkColor,
             ink_weight: p.inkWeight,
             table_border: p.tableBorder || "grid",
-            chaos: p.chaos,
+            chaos: getEffectiveChaosForPage(p),
+            fatigue: Boolean(p.fatigueEnabled),
+            page_index: Math.max(0, getPageIndex(p.id)),
+            rand_caps_rate: getEffectiveRandCaps(p).active ? getEffectiveRandCaps(p).rateUnit : 0,
+            rand_caps_letters: getEffectiveRandCaps(p).active ? getEffectiveRandCaps(p).letters : "",
+            variant_prob: getEffectiveVariantMeta(p).active ? getEffectiveVariantMeta(p).probUnit : 0,
+            font_scale: getEffectiveFontScale(p).unit,
+            line_flow: getEffectiveLineFlow(p).unit,
             paper_mode: p.mode,
             crop_paper: p.cropMode !== "original",
             start_line: clampStartLine(p.startLine, p),
@@ -5118,11 +6018,13 @@ function normalizePlainTextForPaste(plain) {
 
   let i = 0;
   while (i < lines.length) {
-    // 1. Blok tabel Markdown pipe
+    // 1. Blok tabel Markdown pipe (termasuk lanjutan tanpa header diawali `| --- | --- |`)
     const p1 = splitPipeCells(lines[i]);
-    if (p1 && !isMdSeparatorCells(p1) && i + 1 < lines.length) {
+    if (p1 && i + 1 < lines.length) {
       const p2 = splitPipeCells(lines[i + 1]);
-      if (p2 && (isMdSeparatorCells(p2) || Math.abs(p2.length - p1.length) <= 1)) {
+      const isContHeadless = isMdSeparatorCells(p1) && p2 && !isMdSeparatorCells(p2) && Math.abs(p2.length - p1.length) <= 1;
+      const isNormalPipe = !isMdSeparatorCells(p1) && p2 && (isMdSeparatorCells(p2) || Math.abs(p2.length - p1.length) <= 1);
+      if (isContHeadless || isNormalPipe) {
         flushTextBuf();
         pieces.push(lines[i].trim());
         pieces.push(lines[i + 1].trim());
@@ -5577,13 +6479,26 @@ function detectTablesSummary(text) {
 
   while (i < lines.length) {
     const firstPipe = splitPipeCells(lines[i]);
-    if (firstPipe && !isMdSeparatorCells(firstPipe) && i + 1 < lines.length) {
+    if (firstPipe && i + 1 < lines.length) {
       const secondPipe = splitPipeCells(lines[i + 1]);
-      if (secondPipe && (isMdSeparatorCells(secondPipe) || Math.abs(secondPipe.length - firstPipe.length) <= 1)) {
-        let rows = 1;
+      const isContHeadless =
+        isMdSeparatorCells(firstPipe) &&
+        secondPipe &&
+        !isMdSeparatorCells(secondPipe) &&
+        Math.abs(secondPipe.length - firstPipe.length) <= 1;
+      const isNormalPipe =
+        !isMdSeparatorCells(firstPipe) &&
+        secondPipe &&
+        (isMdSeparatorCells(secondPipe) || Math.abs(secondPipe.length - firstPipe.length) <= 1);
+      if (isContHeadless || isNormalPipe) {
+        let rows = isContHeadless ? 0 : 1;
         let maxC = firstPipe.length;
         let j = i + 1;
-        if (isMdSeparatorCells(secondPipe)) {
+        if (isContHeadless) {
+          rows++;
+          maxC = Math.max(maxC, secondPipe.length);
+          j++;
+        } else if (isMdSeparatorCells(secondPipe)) {
           j++;
         } else {
           rows++;
@@ -5956,7 +6871,7 @@ els.inkPicker.addEventListener("input", (e) => {
 
 els.seedInput.addEventListener("input", () => {
   const page = getActivePage();
-  if (isStyleLockedForPage(page) || isCustomStyleActive(page)) return;
+  if (isStyleLockedForPage(page)) return;
   page.seedInput = els.seedInput.value;
   if (page.seedInput.trim() === "") {
     page.implicitSeed = Math.floor(Math.random() * 999999);
@@ -5968,9 +6883,10 @@ let randomSeedInFlight = false;
 
 els.btnRandomSeed.addEventListener("click", async () => {
   const page = getActivePage();
-  if (isStyleLockedForPage(page) || isCustomStyleActive(page)) return;
+  if (isStyleLockedForPage(page)) return;
   const pageId = page.id;
-  if (page.chaosAuto) {
+  const custom = isCustomStyleActive(page);
+  if (custom || page.chaosAuto) {
     const newSeed = String(Math.floor(Math.random() * 999999));
     page.seedInput = newSeed;
     if (state.activePageId === pageId) els.seedInput.value = newSeed;
@@ -5983,7 +6899,7 @@ els.btnRandomSeed.addEventListener("click", async () => {
   setButtonLoading(els.btnRandomSeed, true, "Mengacak...");
   try {
     const params = new URLSearchParams({
-      chaos: String(page.chaos),
+      chaos: String(getEffectiveChaosForPage(page)),
       style_name: page.styleName,
     });
     const res = await fetch(`/api/random-seed?${params.toString()}`);
@@ -6007,25 +6923,48 @@ els.btnRandomSeed.addEventListener("click", async () => {
   } finally {
     randomSeedInFlight = false;
     setButtonLoading(els.btnRandomSeed, false);
-    els.btnRandomSeed.disabled = isStyleLockedForPage(getActivePage()) || isCustomStyleActive(getActivePage());
+    els.btnRandomSeed.disabled = isStyleLockedForPage(getActivePage());
   }
 });
 
 els.btnChaosAuto.addEventListener("click", () => {
   const page = getActivePage();
-  if (isStyleLockedForPage(page) || isCustomStyleActive(page)) return;
-  page.chaosAuto = !page.chaosAuto;
+  if (isStyleLockedForPage(page)) return;
+  if (isCustomStyleActive(page)) {
+    page.customNaturalAuto = !page.customNaturalAuto;
+  } else {
+    page.chaosAuto = !page.chaosAuto;
+  }
   updateChaosUI();
   onPagePropertyEdited("style", page, 0);
 });
 
 els.chaosSlider.addEventListener("input", () => {
   const page = getActivePage();
-  if (page.chaosAuto || isStyleLockedForPage(page) || isCustomStyleActive(page)) return;
-  page.chaosSliderVal = Number(els.chaosSlider.value);
+  if (isStyleLockedForPage(page)) return;
+  if (isCustomStyleActive(page)) {
+    if (page.customNaturalAuto) return;
+    page.customNaturalVal = Number(els.chaosSlider.value);
+  } else {
+    if (page.chaosAuto) return;
+    page.chaosSliderVal = Number(els.chaosSlider.value);
+  }
   updateChaosUI();
   onPagePropertyEdited("style", page, 35);
 });
+
+if (els.fatigueToggle) {
+  els.fatigueToggle.addEventListener("change", () => {
+    const page = getActivePage();
+    if (isStyleLockedForPage(page)) {
+      els.fatigueToggle.checked = Boolean(page.fatigueEnabled);
+      return;
+    }
+    page.fatigueEnabled = Boolean(els.fatigueToggle.checked);
+    updateAdvanceUI(page);
+    onPagePropertyEdited("style", page, 0);
+  });
+}
 
 els.btnDetect.addEventListener("click", () => {
   const page = getActivePage();
@@ -6518,6 +7457,451 @@ if (els.moreFontsTitlebar && els.moreFontsCard) {
   });
 }
 
+// ── Floating Advance Window (macOS Draggable & 8-Dir Resizable) + Sub-Popup Kapital Acak ──
+
+let advanceHasCustomPos = false;
+const ADVANCE_MIN_W = 320;
+const ADVANCE_MIN_H = 250;
+
+function clampAdvanceWindow() {
+  if (!els.advanceCard) return;
+  const pad = 8;
+  const rect = els.advanceCard.getBoundingClientRect();
+  const maxW = Math.max(280, window.innerWidth - pad * 2);
+  const maxH = Math.max(220, window.innerHeight - pad * 2);
+  if (rect.width > maxW) els.advanceCard.style.width = `${Math.round(maxW)}px`;
+  if (rect.height > maxH) els.advanceCard.style.height = `${Math.round(maxH)}px`;
+  const r2 = els.advanceCard.getBoundingClientRect();
+  const maxX = Math.max(pad, window.innerWidth - r2.width - pad);
+  const maxY = Math.max(pad, window.innerHeight - r2.height - pad);
+  const clampedX = Math.min(Math.max(pad, r2.left), maxX);
+  const clampedY = Math.min(Math.max(pad, r2.top), maxY);
+  els.advanceCard.style.left = `${Math.round(clampedX)}px`;
+  els.advanceCard.style.top = `${Math.round(clampedY)}px`;
+}
+
+function openAdvanceModal() {
+  if (!els.advanceModal || !els.advanceCard) return;
+  els.advanceModal.classList.remove("hidden");
+  if (!advanceHasCustomPos) {
+    const moreOpen = els.moreFontsModal && !els.moreFontsModal.classList.contains("hidden");
+    els.advanceCard.style.left = moreOpen ? "56px" : "24px";
+    els.advanceCard.style.top = moreOpen ? "106px" : "82px";
+  }
+  updateAdvanceUI(getActivePage());
+  requestAnimationFrame(clampAdvanceWindow);
+}
+
+function closeAdvanceModal() {
+  closeRandcapsModal();
+  if (!els.advanceModal) return;
+  els.advanceModal.classList.add("hidden");
+}
+
+function toggleAdvanceModal() {
+  if (!els.advanceModal) return;
+  if (els.advanceModal.classList.contains("hidden")) {
+    openAdvanceModal();
+  } else {
+    closeAdvanceModal();
+  }
+}
+
+function openRandcapsModal() {
+  if (!els.randcapsModal) return;
+  buildRandCapsChecklistUI();
+  updateAdvanceUI(getActivePage());
+  els.randcapsModal.classList.remove("hidden");
+}
+
+function closeRandcapsModal() {
+  if (!els.randcapsModal) return;
+  els.randcapsModal.classList.add("hidden");
+}
+
+if (els.btnOpenAdvance) {
+  els.btnOpenAdvance.addEventListener("click", toggleAdvanceModal);
+}
+if (els.advanceBtnClose) {
+  els.advanceBtnClose.addEventListener("click", closeAdvanceModal);
+}
+if (els.advanceBtnMin && els.advanceCard) {
+  els.advanceBtnMin.addEventListener("click", () => {
+    els.advanceCard.style.height = "";
+    els.advanceCard.classList.remove("is-expanded");
+    els.advanceCard.classList.toggle("is-compact");
+    setTimeout(clampAdvanceWindow, 240);
+  });
+}
+if (els.advanceBtnMax && els.advanceCard) {
+  els.advanceBtnMax.addEventListener("click", () => {
+    els.advanceCard.style.width = "";
+    els.advanceCard.style.height = "";
+    els.advanceCard.classList.remove("is-compact");
+    els.advanceCard.classList.toggle("is-expanded");
+    setTimeout(clampAdvanceWindow, 240);
+  });
+}
+if (els.btnResetAdvance) {
+  els.btnResetAdvance.addEventListener("click", () => {
+    const page = getActivePage();
+    if (isStyleLockedForPage(page)) return;
+    page.fatigueEnabled = false;
+    page.randCapsRate = 0;
+    page.randCapsLetters = ALL_AZ_LETTERS;
+    page.lineFlow = 50;
+    page.variantProb = 0;
+    updateAdvanceUI(page);
+    onPagePropertyEdited("style", page, 0);
+  });
+}
+if (els.fontScaleSlider) {
+  els.fontScaleSlider.addEventListener("input", () => {
+    const page = getActivePage();
+    if (isStyleLockedForPage(page)) return;
+    const pct = Math.max(65, Math.min(135, Math.round(Number(els.fontScaleSlider.value || 100) / 5) * 5));
+    page.fontScale = pct;
+    updateFontScaleUI(page);
+    onPagePropertyEdited("style", page, 45);
+  });
+}
+if (els.btnFontScaleDec) {
+  els.btnFontScaleDec.addEventListener("click", () => {
+    const page = getActivePage();
+    if (isStyleLockedForPage(page)) return;
+    const cur = getEffectiveFontScale(page).pct;
+    if (cur <= 65) return;
+    page.fontScale = Math.max(65, cur - 5);
+    updateFontScaleUI(page);
+    onPagePropertyEdited("style", page, 0);
+  });
+}
+if (els.btnFontScaleInc) {
+  els.btnFontScaleInc.addEventListener("click", () => {
+    const page = getActivePage();
+    if (isStyleLockedForPage(page)) return;
+    const cur = getEffectiveFontScale(page).pct;
+    if (cur >= 135) return;
+    page.fontScale = Math.min(135, cur + 5);
+    updateFontScaleUI(page);
+    onPagePropertyEdited("style", page, 0);
+  });
+}
+if (els.btnFontScaleReset) {
+  els.btnFontScaleReset.addEventListener("click", () => {
+    const page = getActivePage();
+    if (isStyleLockedForPage(page)) return;
+    page.fontScale = 100;
+    updateFontScaleUI(page);
+    onPagePropertyEdited("style", page, 0);
+  });
+}
+if (els.lineFlowSlider) {
+  els.lineFlowSlider.addEventListener("input", () => {
+    const page = getActivePage();
+    if (isStyleLockedForPage(page) || !isCustomStyleActive(page)) return;
+    page.lineFlow = Math.max(0, Math.min(100, Math.round(Number(els.lineFlowSlider.value || 50) / 5) * 5));
+    updateAdvanceUI(page);
+    onPagePropertyEdited("style", page, 45);
+  });
+}
+if (els.lineFlowPresets) {
+  els.lineFlowPresets.addEventListener("click", (e) => {
+    const btn = e.target.closest(".line-flow-preset-btn");
+    if (!btn) return;
+    const page = getActivePage();
+    if (isStyleLockedForPage(page) || !isCustomStyleActive(page)) return;
+    page.lineFlow = Math.max(0, Math.min(100, Number(btn.dataset.lflow || 50)));
+    updateAdvanceUI(page);
+    onPagePropertyEdited("style", page, 0);
+  });
+}
+if (els.variantProbSlider) {
+  els.variantProbSlider.addEventListener("input", () => {
+    const page = getActivePage();
+    if (isStyleLockedForPage(page) || !getEffectiveVariantMeta(page).hasVariants) return;
+    page.variantProb = Math.max(0, Math.min(100, Number(els.variantProbSlider.value || 0)));
+    updateAdvanceUI(page);
+    onPagePropertyEdited("style", page, 45);
+  });
+}
+if (els.variantProbPresets) {
+  els.variantProbPresets.addEventListener("click", (e) => {
+    const btn = e.target.closest(".variant-preset-btn");
+    if (!btn) return;
+    const page = getActivePage();
+    if (isStyleLockedForPage(page) || !getEffectiveVariantMeta(page).hasVariants) return;
+    page.variantProb = Math.max(0, Math.min(100, Number(btn.dataset.vprob || 0)));
+    updateAdvanceUI(page);
+    onPagePropertyEdited("style", page, 0);
+  });
+}
+if (els.btnOpenRandcaps) {
+  els.btnOpenRandcaps.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openRandcapsModal();
+  });
+}
+if (els.randcapsCard) {
+  els.randcapsCard.addEventListener("click", (e) => {
+    if (e.target.closest("button, input, label")) return;
+    openRandcapsModal();
+  });
+}
+if (els.randcapsBtnClose) {
+  els.randcapsBtnClose.addEventListener("click", closeRandcapsModal);
+}
+if (els.randcapsBtnDone) {
+  els.randcapsBtnDone.addEventListener("click", closeRandcapsModal);
+}
+if (els.randcapsModal) {
+  els.randcapsModal.addEventListener("click", (e) => {
+    if (e.target === els.randcapsModal) closeRandcapsModal();
+  });
+}
+if (els.randcapsRateSlider) {
+  els.randcapsRateSlider.addEventListener("input", () => {
+    const page = getActivePage();
+    if (isStyleLockedForPage(page)) return;
+    page.randCapsRate = Math.max(0, Math.min(100, Number(els.randcapsRateSlider.value || 0)));
+    updateAdvanceUI(page);
+    onPagePropertyEdited("style", page, 45);
+  });
+}
+if (els.randcapsPresets) {
+  els.randcapsPresets.addEventListener("click", (e) => {
+    const btn = e.target.closest(".randcaps-preset-btn");
+    if (!btn) return;
+    const page = getActivePage();
+    if (isStyleLockedForPage(page)) return;
+    page.randCapsRate = Math.max(0, Math.min(100, Number(btn.dataset.rate || 0)));
+    updateAdvanceUI(page);
+    onPagePropertyEdited("style", page, 0);
+  });
+}
+if (els.randcapsLettersGrid) {
+  els.randcapsLettersGrid.addEventListener("change", (e) => {
+    const inp = e.target.closest("input[type='checkbox']");
+    if (!inp) return;
+    const page = getActivePage();
+    if (isStyleLockedForPage(page)) {
+      updateAdvanceUI(page);
+      return;
+    }
+    const ch = String(inp.value || "").toUpperCase();
+    const curSet = new Set(getEffectiveRandCaps(page).letters.split("").filter(Boolean));
+    if (inp.checked) {
+      curSet.add(ch);
+    } else {
+      curSet.delete(ch);
+    }
+    page.randCapsLetters = Array.from(curSet).sort().join("");
+    updateAdvanceUI(page);
+    onPagePropertyEdited("style", page, 35);
+  });
+}
+if (els.randcapsBtnAll) {
+  els.randcapsBtnAll.addEventListener("click", () => {
+    const page = getActivePage();
+    if (isStyleLockedForPage(page)) return;
+    page.randCapsLetters = ALL_AZ_LETTERS;
+    updateAdvanceUI(page);
+    onPagePropertyEdited("style", page, 0);
+  });
+}
+if (els.randcapsBtnNone) {
+  els.randcapsBtnNone.addEventListener("click", () => {
+    const page = getActivePage();
+    if (isStyleLockedForPage(page)) return;
+    page.randCapsLetters = "";
+    updateAdvanceUI(page);
+    onPagePropertyEdited("style", page, 0);
+  });
+}
+
+if (els.advanceTitlebar && els.advanceCard) {
+  const card = els.advanceCard;
+  const CURSOR_MAP = {
+    nw: "nwse-resize",
+    se: "nwse-resize",
+    ne: "nesw-resize",
+    sw: "nesw-resize",
+    n: "ns-resize",
+    s: "ns-resize",
+    e: "ew-resize",
+    w: "ew-resize",
+  };
+
+  function detectAdvanceResizeDirs(e) {
+    if (e.target && e.target.closest && e.target.closest(".win-resize-grip")) return "se";
+    if (e.target && e.target.closest && e.target.closest(".mac-dot")) return "";
+    const rect = card.getBoundingClientRect();
+    if (
+      e.clientX < rect.left - 4 ||
+      e.clientX > rect.right + 4 ||
+      e.clientY < rect.top - 4 ||
+      e.clientY > rect.bottom + 4
+    ) {
+      return "";
+    }
+    if (e.clientX >= rect.right - 20 && e.clientY >= rect.bottom - 20) return "se";
+    const edge = 8;
+    const nearN = e.clientY <= rect.top + edge;
+    const nearS = e.clientY >= rect.bottom - edge;
+    const nearW = e.clientX <= rect.left + edge;
+    const nearE = e.clientX >= rect.right - edge;
+    return (nearN ? "n" : nearS ? "s" : "") + (nearW ? "w" : nearE ? "e" : "");
+  }
+
+  let dragState = null;
+  let resizeState = null;
+
+  card.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    const dirs = detectAdvanceResizeDirs(e);
+    if (dirs) {
+      const rect = card.getBoundingClientRect();
+      card.classList.remove("is-compact", "is-expanded");
+      card.style.left = `${Math.round(rect.left)}px`;
+      card.style.top = `${Math.round(rect.top)}px`;
+      card.style.width = `${Math.round(rect.width)}px`;
+      card.style.height = `${Math.round(rect.height)}px`;
+      card.classList.add("is-resizing");
+
+      resizeState = {
+        pointerId: e.pointerId,
+        dirs,
+        startX: e.clientX,
+        startY: e.clientY,
+        originLeft: rect.left,
+        originTop: rect.top,
+        originRight: rect.right,
+        originBottom: rect.bottom,
+        originW: rect.width,
+        originH: rect.height,
+      };
+      try {
+        card.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      e.preventDefault();
+      return;
+    }
+
+    if (!els.advanceTitlebar.contains(e.target)) return;
+    if (e.target.closest(".mac-dot")) return;
+
+    const rect = card.getBoundingClientRect();
+    card.style.left = `${Math.round(rect.left)}px`;
+    card.style.top = `${Math.round(rect.top)}px`;
+    card.classList.add("is-dragging");
+
+    dragState = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originLeft: rect.left,
+      originTop: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+    try {
+      card.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    e.preventDefault();
+  });
+
+  card.addEventListener("pointermove", (e) => {
+    if (resizeState && e.pointerId === resizeState.pointerId) {
+      const pad = 8;
+      const effMinW = Math.min(ADVANCE_MIN_W, window.innerWidth - pad * 2);
+      const effMinH = Math.min(ADVANCE_MIN_H, window.innerHeight - pad * 2);
+      const dx = e.clientX - resizeState.startX;
+      const dy = e.clientY - resizeState.startY;
+      const dirs = resizeState.dirs;
+
+      let left = resizeState.originLeft;
+      let top = resizeState.originTop;
+      let w = resizeState.originW;
+      let h = resizeState.originH;
+
+      if (dirs.includes("e")) {
+        w = Math.min(Math.max(effMinW, resizeState.originW + dx), window.innerWidth - left - pad);
+      } else if (dirs.includes("w")) {
+        const nextL = Math.min(Math.max(pad, resizeState.originLeft + dx), resizeState.originRight - effMinW);
+        left = nextL;
+        w = resizeState.originRight - nextL;
+      }
+
+      if (dirs.includes("s")) {
+        h = Math.min(Math.max(effMinH, resizeState.originH + dy), window.innerHeight - top - pad);
+      } else if (dirs.includes("n")) {
+        const nextT = Math.min(Math.max(pad, resizeState.originTop + dy), resizeState.originBottom - effMinH);
+        top = nextT;
+        h = resizeState.originBottom - nextT;
+      }
+
+      card.style.left = `${Math.round(left)}px`;
+      card.style.top = `${Math.round(top)}px`;
+      card.style.width = `${Math.round(w)}px`;
+      card.style.height = `${Math.round(h)}px`;
+      advanceHasCustomPos = true;
+      return;
+    }
+
+    if (dragState && e.pointerId === dragState.pointerId) {
+      const pad = 8;
+      const maxX = Math.max(pad, window.innerWidth - dragState.width - pad);
+      const maxY = Math.max(pad, window.innerHeight - dragState.height - pad);
+      const nextX = Math.min(Math.max(pad, dragState.originLeft + (e.clientX - dragState.startX)), maxX);
+      const nextY = Math.min(Math.max(pad, dragState.originTop + (e.clientY - dragState.startY)), maxY);
+      card.style.left = `${Math.round(nextX)}px`;
+      card.style.top = `${Math.round(nextY)}px`;
+      advanceHasCustomPos = true;
+      return;
+    }
+
+    const hoverDirs = detectAdvanceResizeDirs(e);
+    const cur = CURSOR_MAP[hoverDirs] || "";
+    card.style.cursor = cur;
+    els.advanceTitlebar.style.cursor = cur;
+  });
+
+  card.addEventListener("pointerleave", () => {
+    if (!dragState && !resizeState) {
+      card.style.cursor = "";
+      els.advanceTitlebar.style.cursor = "";
+    }
+  });
+
+  const endAdvanceInteraction = (e) => {
+    const activeDrag = dragState && e.pointerId === dragState.pointerId;
+    const activeResize = resizeState && e.pointerId === resizeState.pointerId;
+    if (!activeDrag && !activeResize) return;
+    card.classList.remove("is-dragging", "is-resizing");
+    card.style.cursor = "";
+    els.advanceTitlebar.style.cursor = "";
+    try {
+      card.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    dragState = null;
+    resizeState = null;
+  };
+
+  card.addEventListener("pointerup", endAdvanceInteraction);
+  card.addEventListener("pointercancel", endAdvanceInteraction);
+  window.addEventListener("resize", () => {
+    if (els.advanceModal && !els.advanceModal.classList.contains("hidden")) {
+      clampAdvanceWindow();
+    }
+  });
+}
+
 // ── Jendela Pop-Up Draggable & Resizable (Editor Teks + Susun Tabel) ──────
 
 function setupWindowDragAndResize(modalEl, { minWidth = 380, minHeight = 280 } = {}) {
@@ -6787,6 +8171,10 @@ document.addEventListener("keydown", (e) => {
       closeWatermarkModal();
     } else if (els.aboutModal && !els.aboutModal.classList.contains("hidden")) {
       closeAboutModal();
+    } else if (els.randcapsModal && !els.randcapsModal.classList.contains("hidden")) {
+      closeRandcapsModal();
+    } else if (els.advanceModal && !els.advanceModal.classList.contains("hidden")) {
+      closeAdvanceModal();
     } else if (els.moreFontsModal && !els.moreFontsModal.classList.contains("hidden")) {
       closeMoreFontsModal();
     } else if (!els.guideModal.classList.contains("hidden")) {
@@ -6821,6 +8209,14 @@ window.HWApp = {
   openMoreFontsModal,
   closeMoreFontsModal,
   showError,
+  getRenderQueueMetrics: () => ({
+    maxConcurrent: liveRenderMetrics.maxConcurrent,
+    activeCount: liveRenderActiveCount,
+    peakActiveCount: liveRenderMetrics.peakActiveCount,
+    queueSize: liveRenderQueue.size,
+    abortedCount: liveRenderMetrics.abortedCount,
+    staleSkippedCount: liveRenderMetrics.staleSkippedCount,
+  }),
 };
 
 init();

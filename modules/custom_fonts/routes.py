@@ -8,24 +8,34 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
+from starlette.concurrency import run_in_threadpool
+
 from .config import MAX_UPLOAD_BYTES
 from .engine import EngineError
 from .service import (
+    clear_job_variant_slot,
     create_upload_job,
     delete_saved_font,
     get_engine_status,
     get_job_review,
     get_job_status,
+    get_job_variant_review,
     get_saved_font,
     list_saved_fonts,
     merge_job_blobs,
+    merge_job_variant_blobs,
     remerge_job_blobs,
+    remerge_job_variant_blobs,
     rename_saved_font,
     resolve_font_asset,
     resolve_job_contact_path,
     resolve_job_crop_path,
+    resolve_job_variant_contact_path,
+    resolve_job_variant_crop_path,
     start_build_job,
     update_job_labels,
+    update_job_variant_labels,
+    upload_job_variant_photo,
 )
 
 router = APIRouter(prefix="/api/custom-fonts", tags=["custom-fonts"])
@@ -186,6 +196,97 @@ async def post_remerge_job_blobs(job_id: str, body: RemergeLevelRequest):
         raise HTTPException(404, str(exc))
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+
+
+@router.get("/jobs/{job_id}/variants/{case_type}")
+async def get_custom_font_variant_review(job_id: str, case_type: str):
+    try:
+        return get_job_variant_review(job_id, case_type)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@router.post("/jobs/{job_id}/variants/{case_type}")
+async def post_upload_variant_photo(job_id: str, case_type: str, photo: UploadFile = File(...)):
+    photo_bytes = await _read_bounded_photo(photo)
+    try:
+        return await run_in_threadpool(upload_job_variant_photo, job_id, case_type, photo_bytes)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc))
+    except EngineError as exc:
+        raise HTTPException(422 if exc.code == "NO_BLOBS_DETECTED" else 503, exc.user_message)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@router.put("/jobs/{job_id}/variants/{case_type}/labels")
+async def put_custom_font_variant_labels(job_id: str, case_type: str, body: UpdateLabelsRequest):
+    try:
+        items = [it.model_dump() for it in body.items]
+        return update_job_variant_labels(job_id=job_id, case_type=case_type, updates=items)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@router.post("/jobs/{job_id}/variants/{case_type}/merge")
+async def post_merge_variant_blobs(job_id: str, case_type: str, body: MergeBlobsRequest):
+    try:
+        return merge_job_variant_blobs(
+            job_id=job_id,
+            case_type=case_type,
+            target_blob_id=body.target_blob_id,
+            source_blob_id=body.source_blob_id,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@router.post("/jobs/{job_id}/variants/{case_type}/remerge")
+async def post_remerge_variant_blobs(job_id: str, case_type: str, body: RemergeLevelRequest):
+    try:
+        return remerge_job_variant_blobs(
+            job_id=job_id,
+            case_type=case_type,
+            merge_level=body.merge_level,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@router.delete("/jobs/{job_id}/variants/{case_type}")
+async def delete_custom_font_variant_slot(job_id: str, case_type: str):
+    try:
+        return clear_job_variant_slot(job_id, case_type)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@router.get("/jobs/{job_id}/variants/{case_type}/contact")
+async def get_variant_contact_sheet(job_id: str, case_type: str):
+    try:
+        fp = resolve_job_variant_contact_path(job_id, case_type)
+    except (FileNotFoundError, ValueError):
+        raise HTTPException(404, "Contact sheet variasi tidak ditemukan.")
+    return FileResponse(str(fp), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/jobs/{job_id}/variants/{case_type}/crops/{blob_id}")
+async def get_variant_crop(job_id: str, case_type: str, blob_id: int):
+    try:
+        fp = resolve_job_variant_crop_path(job_id, case_type, blob_id)
+    except (FileNotFoundError, ValueError):
+        raise HTTPException(404, "Crop variasi tidak ditemukan.")
+    return FileResponse(str(fp), media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 @router.post("/jobs/{job_id}/build")

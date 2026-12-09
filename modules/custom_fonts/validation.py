@@ -199,3 +199,105 @@ def validate_review_mapping(
         "extra_assigned_chars": extra_assigned,
         "validation_errors": errors,
     }
+
+
+def normalize_variant_case_type(raw_case: str | None) -> str:
+    val = (raw_case or "").strip().lower()
+    if val not in ("lower", "upper"):
+        raise ValueError("Jenis variasi harus 'lower' (huruf kecil) atau 'upper' (huruf kapital).")
+    return val
+
+
+def validate_variant_char_for_case(raw_label: str, case_type: str) -> Tuple[bool, str, str]:
+    """
+    Validasi 1 input karakter variasi sesuai jenis slot ('lower' a-z atau 'upper' A-Z).
+    Return: (is_valid, error_message, suggested_fix_char)
+    """
+    ch = unicodedata.normalize("NFC", str(raw_label or "").strip())
+    if not ch:
+        return True, "", ""
+    if len(ch) != 1 or ch.isspace():
+        return False, "Ketik tepat 1 huruf saja (tanpa spasi).", ""
+    if case_type == "lower":
+        if "a" <= ch <= "z":
+            return True, "", ""
+        if "A" <= ch <= "Z":
+            return (
+                False,
+                f"Ini bagian Huruf Kecil (a–z), bukan kapital '{ch}'. Ketik huruf kecil '{ch.lower()}'.",
+                ch.lower(),
+            )
+        return False, f"Karakter '{ch}' tidak valid. Masukkan 1 huruf kecil a–z.", ""
+    if "A" <= ch <= "Z":
+        return True, "", ""
+    if "a" <= ch <= "z":
+        return (
+            False,
+            f"Ini bagian Huruf Kapital (A–Z), bukan huruf kecil '{ch}'. Ketik huruf kapital '{ch.upper()}'.",
+            ch.upper(),
+        )
+    return False, f"Karakter '{ch}' tidak valid. Masukkan 1 huruf kapital A–Z.", ""
+
+
+def validate_variant_mapping(
+    case_type: str,
+    glyph_rows: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """
+    Validasi pemetaan variasi (opsional: boleh 1 huruf saja, boleh beberapa variasi untuk huruf sama,
+    namun wajib sesuai case 'lower' a-z atau 'upper' A-Z dan tidak boleh kosong bila tidak diabaikan).
+    """
+    ctype = normalize_variant_case_type(case_type)
+    mapped_counts: Dict[str, int] = {}
+    wrong_case_blobs: List[Dict[str, Any]] = []
+    invalid_blobs: List[int] = []
+    unlabeled_active: List[int] = []
+    active_count = 0
+
+    for g in glyph_rows:
+        bid = int(g["blob_id"])
+        if g.get("is_ignored"):
+            continue
+        raw = unicodedata.normalize("NFC", str(g.get("final_char") or "").strip())
+        if not raw:
+            unlabeled_active.append(bid)
+            continue
+        ok, err_msg, fix_ch = validate_variant_char_for_case(raw, ctype)
+        if not ok:
+            if fix_ch:
+                wrong_case_blobs.append({"blob_id": bid, "char": raw, "fix": fix_ch, "message": err_msg})
+            else:
+                invalid_blobs.append(bid)
+            continue
+        active_count += 1
+        mapped_counts[raw] = mapped_counts.get(raw, 0) + 1
+
+    errors: List[str] = []
+    if wrong_case_blobs:
+        first = wrong_case_blobs[0]
+        label_kind = "huruf kecil (a–z)" if ctype == "lower" else "huruf kapital (A–Z)"
+        errors.append(
+            f"Ada {len(wrong_case_blobs)} huruf salah kapitalisasi (misal #{first['blob_id']}: '{first['char']}' seharusnya '{first['fix']}'). "
+            f"Bagian ini khusus {label_kind}."
+        )
+    if invalid_blobs:
+        errors.append(
+            f"Label harus tepat 1 huruf {'a–z' if ctype == 'lower' else 'A–Z'} (periksa kotak #{', #'.join(str(b) for b in invalid_blobs[:5])})."
+        )
+    if unlabeled_active:
+        errors.append(
+            f"Ada {len(unlabeled_active)} potongan variasi yang belum diketik hurufnya. Ketik hurufnya atau klik 'Abaikan' jika bukan huruf."
+        )
+
+    is_valid = not wrong_case_blobs and not invalid_blobs and not unlabeled_active
+    return {
+        "is_valid": is_valid,
+        "detected_count": len(glyph_rows),
+        "active_count": active_count,
+        "mapped_chars": sorted(mapped_counts.keys()),
+        "mapped_counts": mapped_counts,
+        "wrong_case_blobs": wrong_case_blobs,
+        "invalid_blob_ids": invalid_blobs,
+        "unlabeled_blob_ids": unlabeled_active,
+        "validation_errors": errors,
+    }

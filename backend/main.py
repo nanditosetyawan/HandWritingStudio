@@ -174,13 +174,15 @@ async def random_seed_endpoint(
     Jika chaos < 1.0 (mode manual slider aktif), kandidat seed disaring agar
     kepribadiannya sesuai batas persentase chaos tanpa membatasi digit seed.
     """
-    clamped_chaos = max(0.25, min(1.0, float(chaos)))
+    clamped_chaos = max(0.0, min(1.0, float(chaos)))
     try:
         style = pipeline.load_style(style_name)
     except FileNotFoundError:
         style = pipeline.load_style("casual")
     except ValueError as e:
         raise HTTPException(422, str(e))
+    if not (style.get("is_custom") or style.get("custom_micro")):
+        clamped_chaos = max(0.25, clamped_chaos)
     seed, wildness = await run_in_threadpool(pipeline.pick_filtered_seed, style, chaos=clamped_chaos)
     return {
         "seed": seed,
@@ -228,6 +230,7 @@ async def detect_paper_endpoint(
 
 @app.post("/api/render-live")
 async def render_live_endpoint(
+    request: Request,
     paper_id: str = Form(...),
     text: str = Form(""),
     style_name: str = Form("casual"),
@@ -246,6 +249,13 @@ async def render_live_endpoint(
     next_text: str = Form(""),
     next_joiner: str = Form(" "),
     cont_indent: float = Form(0.0),
+    fatigue: str = Form("false"),
+    page_index: int = Form(0),
+    rand_caps_rate: float = Form(0.0),
+    rand_caps_letters: str = Form(""),
+    variant_prob: float = Form(0.0),
+    font_scale: float = Form(1.0),
+    line_flow: float = Form(0.5),
 ):
     """Render live cepat saat user mengetik (tanpa re-upload / tulis disk)."""
     if ink_weight not in ("thin", "normal", "bold"):
@@ -257,17 +267,27 @@ async def render_live_endpoint(
     _validate_text_length(text)
     eff_joiner = "\n" if next_joiner == "\n" else " "
     eff_cont_indent = pipeline._safe_unit(cont_indent, 0.0, 6.0, 0.0)
+    fatigue_on = _parse_bool_flag(fatigue, False)
+    eff_page_idx = max(0, int(page_index or 0))
+    eff_caps_rate = pipeline._safe_unit(rand_caps_rate, 0.0, 1.0, 0.0)
+    eff_caps_letters = pipeline.normalize_rand_caps_letters(rand_caps_letters)
+    eff_var_prob = pipeline._safe_unit(variant_prob, 0.0, 1.0, 0.0)
+    eff_font_scale = pipeline._safe_unit(font_scale, 0.65, 1.35, 1.0)
+    eff_line_flow = pipeline._safe_unit(line_flow, 0.0, 1.0, 0.5)
     try:
         pipeline._hex_to_rgb(ink_color)
     except Exception:
         raise HTTPException(400, "Format warna tinta tidak valid.")
 
-    clamped_chaos = pipeline._safe_unit(chaos, 0.25, 1.0, 1.0)
+    clamped_chaos = pipeline._safe_unit(chaos, 0.0, 1.0, 1.0)
     clamped_opacity = pipeline._safe_unit(filter_opacity, 0.0, 1.0, 1.0)
     clamped_contrast = pipeline._safe_unit(filter_contrast, -1.0, 1.0, 0.0)
     clamped_brightness = pipeline._safe_unit(filter_brightness, -1.0, 1.0, 0.0)
     clamped_shadows = pipeline._safe_unit(filter_shadows, -1.0, 1.0, 0.0)
     clamped_saturation = pipeline._safe_unit(filter_saturation, -1.0, 1.0, 0.0)
+
+    if await request.is_disconnected():
+        return JSONResponse(status_code=499, content={"detail": "Permintaan dibatalkan klien."})
 
     try:
         result = await run_in_threadpool(
@@ -290,6 +310,13 @@ async def render_live_endpoint(
             next_text=next_text,
             next_joiner=eff_joiner,
             cont_indent=eff_cont_indent,
+            fatigue=fatigue_on,
+            page_index=eff_page_idx,
+            rand_caps_rate=eff_caps_rate,
+            rand_caps_letters=eff_caps_letters,
+            variant_prob=eff_var_prob,
+            font_scale=eff_font_scale,
+            line_flow=eff_line_flow,
         )
         return JSONResponse(content=result)
     except NotAPaperError as e:
@@ -355,9 +382,23 @@ async def _prepare_single_kwargs(
     crop_paper: str = "true",
     table_border: str = "grid",
     cont_indent: float = 0.0,
+    fatigue: str = "false",
+    page_index: int = 0,
+    rand_caps_rate: float = 0.0,
+    rand_caps_letters: str = "",
+    variant_prob: float = 0.0,
+    font_scale: float = 1.0,
+    line_flow: float = 0.5,
 ) -> dict:
     watermark_on = _parse_bool_flag(watermark, False)
     crop_on = _parse_bool_flag(crop_paper, True)
+    fatigue_on = _parse_bool_flag(fatigue, False)
+    eff_page_idx = max(0, int(page_index or 0))
+    eff_caps_rate = pipeline._safe_unit(rand_caps_rate, 0.0, 1.0, 0.0)
+    eff_caps_letters = pipeline.normalize_rand_caps_letters(rand_caps_letters)
+    eff_var_prob = pipeline._safe_unit(variant_prob, 0.0, 1.0, 0.0)
+    eff_font_scale = pipeline._safe_unit(font_scale, 0.65, 1.35, 1.0)
+    eff_line_flow = pipeline._safe_unit(line_flow, 0.0, 1.0, 0.5)
     if ink_weight not in ("thin", "normal", "bold"):
         raise HTTPException(400, "ink_weight harus 'thin', 'normal', atau 'bold'.")
     if paper_filter not in pipeline.VALID_FILTERS:
@@ -402,7 +443,7 @@ async def _prepare_single_kwargs(
         "paper_id": paper_id,
         "start_line": start_line,
         "ink_weight": ink_weight,
-        "chaos": pipeline._safe_unit(chaos, 0.25, 1.0, 1.0),
+        "chaos": pipeline._safe_unit(chaos, 0.0, 1.0, 1.0),
         "zip_formats": selected_formats if len(selected_formats) >= 2 else None,
         "paper_filter": paper_filter,
         "filter_opacity": pipeline._safe_unit(filter_opacity, 0.0, 1.0, 1.0),
@@ -414,14 +455,21 @@ async def _prepare_single_kwargs(
         "crop_paper": crop_on,
         "table_border": table_border,
         "cont_indent": pipeline._safe_unit(cont_indent, 0.0, 6.0, 0.0),
+        "fatigue": fatigue_on,
+        "page_index": eff_page_idx,
+        "rand_caps_rate": eff_caps_rate,
+        "rand_caps_letters": eff_caps_letters,
+        "variant_prob": eff_var_prob,
+        "font_scale": eff_font_scale,
+        "line_flow": eff_line_flow,
     }
 
 
 async def _prepare_batch_kwargs(request: Request) -> dict:
     try:
         form = await request.form(
-            max_files=pipeline.MAX_BATCH_PAGES + 5,
-            max_fields=pipeline.MAX_BATCH_PAGES + 20,
+            max_files=10000,
+            max_fields=10000,
             max_part_size=MAX_UPLOAD_BYTES,
         )
     except MultiPartException as e:
@@ -440,11 +488,6 @@ async def _prepare_batch_kwargs(request: Request) -> dict:
 
     if not isinstance(pages_cfg, list) or len(pages_cfg) == 0:
         raise HTTPException(400, "Minimal harus ada 1 halaman kertas untuk diekspor.")
-    if len(pages_cfg) > pipeline.MAX_BATCH_PAGES:
-        raise HTTPException(
-            422,
-            f"Maksimal {pipeline.MAX_BATCH_PAGES} halaman per ekspor batch.",
-        )
 
     selected_formats = []
     seen = set()
@@ -612,6 +655,13 @@ async def render_handwriting(
     crop_paper: str = Form("true"),
     table_border: str = Form("grid"),
     cont_indent: float = Form(0.0),
+    fatigue: str = Form("false"),
+    page_index: int = Form(0),
+    rand_caps_rate: float = Form(0.0),
+    rand_caps_letters: str = Form(""),
+    variant_prob: float = Form(0.0),
+    font_scale: float = Form(1.0),
+    line_flow: float = Form(0.5),
 ):
     """Export full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
     kwargs = await _prepare_single_kwargs(
@@ -637,6 +687,13 @@ async def render_handwriting(
         crop_paper=crop_paper,
         table_border=table_border,
         cont_indent=cont_indent,
+        fatigue=fatigue,
+        page_index=page_index,
+        rand_caps_rate=rand_caps_rate,
+        rand_caps_letters=rand_caps_letters,
+        variant_prob=variant_prob,
+        font_scale=font_scale,
+        line_flow=line_flow,
     )
 
     try:
@@ -681,6 +738,13 @@ async def render_handwriting_stream(
     crop_paper: str = Form("true"),
     table_border: str = Form("grid"),
     cont_indent: float = Form(0.0),
+    fatigue: str = Form("false"),
+    page_index: int = Form(0),
+    rand_caps_rate: float = Form(0.0),
+    rand_caps_letters: str = Form(""),
+    variant_prob: float = Form(0.0),
+    font_scale: float = Form(1.0),
+    line_flow: float = Form(0.5),
 ):
     """Export tunggal dengan stream progres NDJSON realtime."""
     kwargs = await _prepare_single_kwargs(
@@ -706,6 +770,13 @@ async def render_handwriting_stream(
         crop_paper=crop_paper,
         table_border=table_border,
         cont_indent=cont_indent,
+        fatigue=fatigue,
+        page_index=page_index,
+        rand_caps_rate=rand_caps_rate,
+        rand_caps_letters=rand_caps_letters,
+        variant_prob=variant_prob,
+        font_scale=font_scale,
+        line_flow=line_flow,
     )
     return _stream_ndjson_export(
         lambda cb: _format_single_result(pipeline.run(progress_cb=cb, **kwargs)),

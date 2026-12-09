@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=48" />
+  <link rel="stylesheet" href="/static/style.css?v=64" />
 </head>
 <body>
   <!-- Splash Loading Screen (Monochrome White & Black) -->
@@ -405,6 +405,66 @@
                   </div>
                 </div>
 
+                <!-- Ukuran Font Global (berlaku untuk semua font; tetap menjaga variasi ukuran antarhuruf dari seed) -->
+                <div class="field-group">
+                  <div class="font-scale-box" id="font-scale-box">
+                    <div class="font-scale-header">
+                      <label class="chaos-title" for="font-scale-slider">Ukuran Font</label>
+                      <div class="font-scale-actions">
+                        <button
+                          type="button"
+                          id="btn-font-scale-reset"
+                          class="font-scale-reset-btn hidden"
+                          title="Kembalikan ke ukuran standar 100%"
+                        >
+                          Reset
+                        </button>
+                        <div class="font-scale-stepper" role="group" aria-label="Atur ukuran font global">
+                          <button
+                            type="button"
+                            id="btn-font-scale-dec"
+                            class="stepper-btn font-scale-step-btn"
+                            title="Perkecil ukuran font (-5%)"
+                            aria-label="Perkecil ukuran font"
+                          >
+                            <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+                              <path d="M3.5 8h9" stroke-linecap="round" />
+                            </svg>
+                          </button>
+                          <span id="font-scale-badge" class="font-scale-val">100%</span>
+                          <button
+                            type="button"
+                            id="btn-font-scale-inc"
+                            class="stepper-btn font-scale-step-btn"
+                            title="Perbesar ukuran font (+5%)"
+                            aria-label="Perbesar ukuran font"
+                          >
+                            <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+                              <path d="M8 3.5v9M3.5 8h9" stroke-linecap="round" />
+                            </svg>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="chaos-slider-wrap" id="font-scale-slider-wrap">
+                      <input
+                        type="range"
+                        id="font-scale-slider"
+                        class="chaos-range"
+                        min="65"
+                        max="135"
+                        step="5"
+                        value="100"
+                      />
+                      <div class="chaos-ticks">
+                        <span>65% Kecil</span>
+                        <span>100% Standar</span>
+                        <span>135% Besar</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 <!-- 4. Ketebalan Tinta -->
                 <div class="field-group">
                   <label class="field-label">4. Ketebalan Tinta</label>
@@ -441,7 +501,7 @@
 
                   <div class="chaos-box" id="chaos-box">
                     <div class="chaos-header">
-                      <label class="chaos-title" for="chaos-slider">Intensitas Acak</label>
+                      <label class="chaos-title" id="chaos-title-label" for="chaos-slider">Intensitas Acak</label>
                       <div class="chaos-actions">
                         <span id="chaos-value-badge" class="chaos-badge">Bebas · 100%</span>
                         <button
@@ -466,13 +526,41 @@
                         value="65"
                         disabled
                       />
-                      <div class="chaos-ticks">
+                      <div class="chaos-ticks" id="chaos-ticks">
                         <span>25% Rapi</span>
                         <span>60% Seimbang</span>
                         <span>100% Ekstrem</span>
                       </div>
                     </div>
                   </div>
+
+                  <button
+                    type="button"
+                    id="btn-open-advance"
+                    class="advance-trigger-card"
+                    title="Buka pengaturan lanjutan tulisan (Efek Tangan Lelah, Kapital Acak, dll.)"
+                  >
+                    <span class="advance-trigger-left">
+                      <span class="advance-trigger-icon" aria-hidden="true">
+                        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round">
+                          <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />
+                          <circle cx="5.5" cy="4.5" r="1.4" fill="currentColor" />
+                          <circle cx="10.5" cy="8" r="1.4" fill="currentColor" />
+                          <circle cx="6.5" cy="11.5" r="1.4" fill="currentColor" />
+                        </svg>
+                      </span>
+                      <span class="advance-trigger-text">
+                        <span class="advance-trigger-title">Advance</span>
+                        <span class="advance-trigger-sub" id="advance-trigger-sub">Tangan Lelah, Kapital Acak</span>
+                      </span>
+                    </span>
+                    <span class="advance-trigger-right">
+                      <span id="advance-active-badge" class="chaos-badge advance-badge">Default</span>
+                      <svg class="advance-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                        <polyline points="6 3.5 10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </span>
+                  </button>
                 </div>
               </div><!-- /style-lock-zone -->
 
@@ -1202,6 +1290,253 @@
     </div>
   </div>
 
+  <!-- Floating Window: Advance Settings (macOS Draggable & Resizable, matching More Fonts) -->
+  <div id="advance-modal" class="floating-window-layer advance-window-layer hidden" role="dialog" aria-modal="false" aria-labelledby="advance-window-title">
+    <div class="modal-card about-modal-card more-fonts-card advance-card" id="advance-card">
+      <div class="macos-titlebar more-fonts-titlebar advance-titlebar" id="advance-titlebar">
+        <div class="macos-traffic" role="group" aria-label="Kontrol jendela advance">
+          <button type="button" id="advance-btn-close" class="mac-dot mac-red" title="Tutup jendela" aria-label="Tutup jendela">
+            <svg width="7" height="7" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M2 2l6 6M8 2L2 8" stroke-linecap="round" />
+            </svg>
+          </button>
+          <button type="button" id="advance-btn-min" class="mac-dot mac-yellow" title="Tampilan ringkas" aria-label="Tampilan ringkas">
+            <svg width="7" height="7" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M2 5h6" stroke-linecap="round" />
+            </svg>
+          </button>
+          <button type="button" id="advance-btn-max" class="mac-dot mac-green" title="Perluas lebar jendela" aria-label="Perluas lebar jendela">
+            <svg width="7" height="7" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M2 5h6M5 2v6" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+        <span class="macos-window-title" id="advance-window-title">Pengaturan Advance</span>
+        <span class="macos-titlebar-spacer" aria-hidden="true"></span>
+      </div>
+
+      <div class="more-fonts-body advance-body" id="advance-body">
+        <div id="advance-sync-notice" class="advance-sync-notice hidden" role="status">
+          Tersinkron dengan Halaman 1. Ubah pengaturan dari Halaman 1 atau matikan Apply all (3–5).
+        </div>
+
+        <div class="advance-section-head">
+          <span class="custom-fonts-kicker">Kontrol Realisme Tulisan</span>
+          <span class="custom-fonts-count" id="advance-active-count">0 aktif</span>
+        </div>
+
+        <div class="advance-grid" id="advance-grid">
+          <!-- Item 1: Efek Tangan Lelah -->
+          <div class="advance-item-card fatigue-box" id="fatigue-box">
+            <div class="fatigue-row">
+              <div class="fatigue-meta">
+                <label class="fatigue-title" for="fatigue-toggle">Efek Tangan Lelah</label>
+                <p class="fatigue-desc" id="fatigue-desc">Tulisan bertahap makin lepas di baris bawah &amp; halaman berikutnya</p>
+              </div>
+              <div class="fatigue-controls">
+                <span id="fatigue-state-badge" class="chaos-badge fatigue-badge">OFF</span>
+                <label class="hw-switch" title="Aktifkan atau matikan efek kelelahan tangan bertahap">
+                  <input
+                    type="checkbox"
+                    id="fatigue-toggle"
+                    role="switch"
+                    aria-describedby="fatigue-desc"
+                  />
+                  <span class="hw-switch-track" aria-hidden="true">
+                    <span class="hw-switch-thumb"></span>
+                  </span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Item 2: Kapital Acak Awal Kata -->
+          <div class="advance-item-card advance-item-action" id="randcaps-card">
+            <div class="advance-item-top">
+              <div class="fatigue-meta">
+                <span class="fatigue-title">Kapital Acak Awal Kata</span>
+                <p class="fatigue-desc">Ubah huruf awal kata di tengah kalimat menjadi kapital sesuai persen &amp; pilihan huruf</p>
+              </div>
+              <span id="randcaps-summary-badge" class="chaos-badge fatigue-badge">OFF</span>
+            </div>
+            <div class="advance-item-foot">
+              <span class="advance-item-hint" id="randcaps-card-hint">Belum diaktifkan (0%)</span>
+              <button
+                type="button"
+                id="btn-open-randcaps"
+                class="btn-outline btn-sm advance-open-sub-btn"
+              >
+                <span>Atur Persen &amp; Huruf</span>
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <polyline points="6 3.5 10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Item 3: Alur Naik-Turun Baris (Khusus Font Custom; hilang jika font tidak custom) -->
+          <div class="advance-item-card advance-item-lineflow hidden" id="line-flow-card">
+            <div class="advance-item-top">
+              <div class="fatigue-meta">
+                <label class="fatigue-title" for="line-flow-slider">Alur Naik-Turun Baris</label>
+                <p class="fatigue-desc">Atur tinggi-rendah alur menulis terhadap garis tanpa mengubah kemiringan/variasi huruf</p>
+              </div>
+              <span id="line-flow-badge" class="chaos-badge fatigue-badge">50% · Default</span>
+            </div>
+
+            <div class="variant-prob-controls" id="line-flow-controls">
+              <input
+                type="range"
+                id="line-flow-slider"
+                class="chaos-range"
+                min="0"
+                max="100"
+                step="5"
+                value="50"
+              />
+              <div class="chaos-ticks">
+                <span>0% Lurus</span>
+                <span>50% Seimbang</span>
+                <span>100% Bebas</span>
+              </div>
+              <div class="randcaps-presets" id="line-flow-presets" role="group" aria-label="Preset alur naik-turun baris">
+                <button type="button" class="pill line-flow-preset-btn" data-lflow="0">0%</button>
+                <button type="button" class="pill line-flow-preset-btn" data-lflow="25">25%</button>
+                <button type="button" class="pill line-flow-preset-btn active" data-lflow="50">50%</button>
+                <button type="button" class="pill line-flow-preset-btn" data-lflow="75">75%</button>
+                <button type="button" class="pill line-flow-preset-btn" data-lflow="100">100%</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Item 4: Variasi Bentuk Huruf (Custom Allograph Probability, 1 kontrol untuk kecil & kapital) -->
+          <div class="advance-item-card advance-item-variant" id="variant-prob-card">
+            <div class="advance-item-top">
+              <div class="fatigue-meta">
+                <label class="fatigue-title" for="variant-prob-slider">Variasi Bentuk Huruf</label>
+                <p class="fatigue-desc">Peluang mengganti huruf custom basic ke variasi buatanmu (kecil ke kecil, kapital ke kapital)</p>
+              </div>
+              <span id="variant-prob-badge" class="chaos-badge fatigue-badge">OFF</span>
+            </div>
+
+            <div class="variant-prob-controls" id="variant-prob-controls">
+              <input
+                type="range"
+                id="variant-prob-slider"
+                class="chaos-range"
+                min="0"
+                max="100"
+                step="5"
+                value="50"
+              />
+              <div class="chaos-ticks">
+                <span>0% Basic</span>
+                <span>50% Campur</span>
+                <span>100% Variasi</span>
+              </div>
+              <div class="randcaps-presets" id="variant-prob-presets" role="group" aria-label="Preset peluang variasi huruf">
+                <button type="button" class="pill variant-preset-btn" data-vprob="0">0%</button>
+                <button type="button" class="pill variant-preset-btn" data-vprob="25">25%</button>
+                <button type="button" class="pill variant-preset-btn active" data-vprob="50">50%</button>
+                <button type="button" class="pill variant-preset-btn" data-vprob="75">75%</button>
+                <button type="button" class="pill variant-preset-btn" data-vprob="100">100%</button>
+              </div>
+              <p class="advance-item-hint variant-prob-hint" id="variant-prob-hint">Khusus font buatan sendiri yang memiliki variasi huruf</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer about-footer advance-footer">
+        <span class="modal-foot-note">Geser judul atau tepi jendela · <kbd class="inline-kbd">Esc</kbd> untuk tutup</span>
+        <button type="button" id="btn-reset-advance" class="btn-outline btn-sm" disabled>Reset</button>
+      </div>
+      <span class="win-resize-grip" aria-hidden="true"></span>
+    </div>
+  </div>
+
+  <!-- Sub-Popup: Pengaturan Kapital Acak Awal Kata (Persen + Checklist Huruf A-Z) -->
+  <div id="randcaps-modal" class="modal-backdrop randcaps-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="randcaps-modal-title">
+    <div class="modal-card about-modal-card randcaps-modal-card" id="randcaps-modal-card">
+      <div class="macos-titlebar">
+        <div class="macos-traffic" role="group" aria-label="Kontrol jendela kapital acak">
+          <button type="button" id="randcaps-btn-close" class="mac-dot mac-red" title="Tutup" aria-label="Tutup">
+            <svg width="7" height="7" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M2 2l6 6M8 2L2 8" stroke-linecap="round" />
+            </svg>
+          </button>
+          <span class="mac-dot mac-yellow mac-dot-passive" aria-hidden="true"></span>
+          <span class="mac-dot mac-green mac-dot-passive" aria-hidden="true"></span>
+        </div>
+        <span class="macos-window-title" id="randcaps-modal-title">Kapital Acak Awal Kata</span>
+        <span class="macos-titlebar-spacer" aria-hidden="true"></span>
+      </div>
+
+      <div class="randcaps-body">
+        <div class="randcaps-block">
+          <div class="randcaps-block-head">
+            <label class="chaos-title" for="randcaps-rate-slider">Seberapa Sering Muncul</label>
+            <span id="randcaps-rate-badge" class="chaos-badge">0% · Nonaktif</span>
+          </div>
+
+          <input
+            type="range"
+            id="randcaps-rate-slider"
+            class="chaos-range"
+            min="0"
+            max="100"
+            step="5"
+            value="0"
+          />
+          <div class="chaos-ticks">
+            <span>0% Mati</span>
+            <span>50% Sedang</span>
+            <span>100% Selalu</span>
+          </div>
+
+          <div class="randcaps-presets" id="randcaps-presets" role="group" aria-label="Preset persentase kapital acak">
+            <button type="button" class="pill randcaps-preset-btn active" data-rate="0">0%</button>
+            <button type="button" class="pill randcaps-preset-btn" data-rate="15">15%</button>
+            <button type="button" class="pill randcaps-preset-btn" data-rate="30">30%</button>
+            <button type="button" class="pill randcaps-preset-btn" data-rate="50">50%</button>
+            <button type="button" class="pill randcaps-preset-btn" data-rate="75">75%</button>
+            <button type="button" class="pill randcaps-preset-btn" data-rate="100">100%</button>
+          </div>
+
+          <p class="randcaps-rule-note">
+            Hanya mengubah huruf pertama kata di tengah kalimat (kata di awal kalimat atau awal baris tetap tidak diubah).
+          </p>
+        </div>
+
+        <div class="randcaps-block">
+          <div class="randcaps-block-head">
+            <div class="randcaps-letters-title-wrap">
+              <span class="chaos-title">Pilih Huruf (Checklist)</span>
+              <span id="randcaps-letters-count" class="custom-fonts-count">26 / 26</span>
+            </div>
+            <div class="randcaps-quick-actions">
+              <button type="button" id="randcaps-btn-all" class="btn-outline btn-xs">Semua</button>
+              <button type="button" id="randcaps-btn-none" class="btn-outline btn-xs">Kosongkan</button>
+            </div>
+          </div>
+
+          <div class="randcaps-letters-grid" id="randcaps-letters-grid" role="group" aria-label="Checklist huruf A sampai Z">
+            <!-- Diisi 26 tombol checklist A-Z secara dinamis dari app.js -->
+          </div>
+
+          <p id="randcaps-empty-warn" class="randcaps-empty-warn hidden" role="status">
+            Centang minimal 1 huruf di atas agar kapital acak aktif pada tulisan.
+          </p>
+        </div>
+      </div>
+
+      <div class="modal-footer randcaps-footer">
+        <span class="modal-foot-note" id="randcaps-footer-summary">Nonaktif (0%)</span>
+        <button type="button" id="randcaps-btn-done" class="btn-primary btn-sm">Selesai</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal Hidden Watermark (macOS Style Window) -->
   <div id="watermark-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="watermark-modal-title">
     <div class="modal-card about-modal-card watermark-modal-card" id="watermark-modal-card">
@@ -1434,7 +1769,8 @@
       <div class="cf-stepper" id="cf-stepper" aria-label="Tahapan pembuatan font">
         <span class="cf-step-pill is-active" data-cf-step-ind="upload">1. Panduan &amp; Foto</span>
         <span class="cf-step-pill" data-cf-step-ind="review">2. Review Karakter</span>
-        <span class="cf-step-pill" data-cf-step-ind="done">3. Selesai &amp; Pakai</span>
+        <span class="cf-step-pill" data-cf-step-ind="variants">3. Variasi Huruf</span>
+        <span class="cf-step-pill" data-cf-step-ind="done">4. Selesai &amp; Pakai</span>
       </div>
 
       <div class="cf-modal-body" id="cf-modal-body">
@@ -1577,6 +1913,98 @@
           <div class="cf-review-grid" id="cf-review-grid" aria-label="Daftar potongan huruf untuk diperiksa"></div>
         </div>
 
+        <!-- STEP 3.5: Variasi Huruf Tambahan (Opsional: Kecil a-z & Kapital A-Z) -->
+        <div id="cf-step-variants" class="cf-panel hidden">
+          <div class="cf-var-intro">
+            <div class="cf-var-intro-head">
+              <span class="cf-guide-title">Tambah Variasi Bentuk Huruf (Opsional)</span>
+              <span class="cf-guide-badge" id="cf-var-total-badge">0 variasi</span>
+            </div>
+            <p class="cf-guide-desc">
+              Boleh menambah variasi untuk 1 huruf saja (misal huruf <strong>a</strong> latin atau <strong>k</strong>) maupun beberapa huruf sekaligus. Boleh menulis huruf yang sama beberapa kali di kertas putih untuk variasi lebih beragam. Jika tidak perlu, langsung klik <strong>Lewati &amp; Buat Font</strong>.
+            </p>
+          </div>
+
+          <div class="cf-var-tabs" id="cf-var-tabs" role="tablist" aria-label="Pilih jenis variasi huruf">
+            <button type="button" class="cf-var-tab-btn active" data-var-tab="lower" role="tab" aria-selected="true">
+              <span>Variasi Huruf Kecil (a–z)</span>
+              <span class="cf-var-tab-pill" id="cf-var-pill-lower">Opsional</span>
+            </button>
+            <button type="button" class="cf-var-tab-btn" data-var-tab="upper" role="tab" aria-selected="false">
+              <span>Variasi Huruf Kapital (A–Z)</span>
+              <span class="cf-var-tab-pill" id="cf-var-pill-upper">Opsional</span>
+            </button>
+          </div>
+
+          <div class="cf-var-slot-panel" id="cf-var-slot-panel">
+            <input type="file" id="cf-var-photo-input" accept="image/jpeg,image/png" hidden />
+
+            <!-- State A: Belum upload foto pada tab aktif -->
+            <div id="cf-var-upload-wrap" class="cf-var-upload-wrap">
+              <button type="button" id="cf-var-dropzone" class="cf-dropzone cf-dropzone--compact" aria-label="Pilih atau seret foto variasi huruf JPG atau PNG">
+                <span class="cf-drop-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="17 8 12 3 7 8" />
+                    <line x1="12" y1="3" x2="12" y2="15" />
+                  </svg>
+                </span>
+                <span class="cf-drop-title" id="cf-var-drop-title">Pilih atau seret foto variasi huruf kecil (JPG / PNG)</span>
+                <span class="cf-drop-sub" id="cf-var-drop-sub">Cukup tulis huruf yang ingin divariasikan saja di kertas putih (boleh mulai dari 1 huruf)</span>
+              </button>
+            </div>
+
+            <!-- State B: Sedang memproses foto variasi -->
+            <div id="cf-var-loading" class="cf-var-loading hidden" role="status" aria-live="polite">
+              <span class="spinner-sm" aria-hidden="true"></span>
+              <span>Mendeteksi potongan huruf variasi...</span>
+            </div>
+
+            <!-- State C: Review & Petakan Huruf Variasi -->
+            <div id="cf-var-review-wrap" class="cf-var-review-wrap hidden">
+              <div class="cf-review-summary">
+                <div class="cf-stat-chips">
+                  <span class="cf-stat-chip">Terdeteksi: <strong id="cf-var-stat-detected">0</strong></span>
+                  <span class="cf-stat-chip">Terpetakan: <strong id="cf-var-stat-mapped">0</strong></span>
+                </div>
+                <div class="cf-var-summary-actions">
+                  <span id="cf-var-status-pill" class="cf-status-pill">Perlu Isi Huruf</span>
+                  <button type="button" id="cf-var-btn-replace" class="btn-outline btn-xs">Ganti Foto</button>
+                  <button type="button" id="cf-var-btn-clear" class="btn-outline btn-xs">Hapus Variasi</button>
+                </div>
+              </div>
+
+              <div id="cf-var-errors" class="cf-alert cf-alert--warn hidden" role="alert"></div>
+
+              <details class="cf-contact-details">
+                <summary class="cf-contact-summary">
+                  <span>Lihat Contact Sheet Variasi</span>
+                  <span class="cf-contact-hint">Cocokkan nomor kotak merah lalu ketik hurufnya di bawah</span>
+                </summary>
+                <div class="cf-contact-wrap">
+                  <img id="cf-var-contact-img" class="cf-contact-img" alt="Contact sheet variasi huruf bernomor" />
+                </div>
+              </details>
+
+              <div class="cf-review-toolbar">
+                <div class="cf-review-tools-left">
+                  <div class="cf-merge-control" title="Atur toleransi penyatuan coretan putus pada foto variasi">
+                    <span class="cf-merge-label">Coretan putus</span>
+                    <div class="pill-group cf-merge-pills" id="cf-var-merge-group" role="group" aria-label="Toleransi coretan putus variasi">
+                      <button type="button" class="pill" data-var-merge="strict">Ketat</button>
+                      <button type="button" class="pill active" data-var-merge="normal">Normal</button>
+                      <button type="button" class="pill" data-var-merge="loose">Longgar</button>
+                    </div>
+                  </div>
+                </div>
+                <span class="cf-var-case-hint" id="cf-var-case-hint">Ketik huruf kecil (a–z) pada tiap kotak.</span>
+              </div>
+
+              <div class="cf-review-grid" id="cf-var-review-grid" aria-label="Daftar potongan huruf variasi untuk dipetakan"></div>
+            </div>
+          </div>
+        </div>
+
         <!-- STEP 4: Selesai & Preview -->
         <div id="cf-step-done" class="cf-panel hidden">
           <div class="cf-done-hero">
@@ -1625,18 +2053,20 @@
         <div class="cf-footer-left" id="cf-footer-left">
           <button type="button" id="cf-btn-cancel" class="btn-outline">Batal</button>
           <button type="button" id="cf-btn-reupload" class="btn-outline hidden">Upload Foto Ulang</button>
+          <button type="button" id="cf-btn-back-review" class="btn-outline hidden">‹ Review Basic</button>
           <button type="button" id="cf-btn-back-library" class="btn-outline hidden">Kembali ke Daftar Font</button>
         </div>
         <div class="cf-footer-right" id="cf-footer-right">
           <button type="button" id="cf-btn-analyze" class="btn-primary modal-cta" disabled>Analisis Tulisan</button>
-          <button type="button" id="cf-btn-generate" class="btn-primary modal-cta hidden" disabled>Buat Font</button>
+          <button type="button" id="cf-btn-next-variants" class="btn-primary modal-cta hidden" disabled>Lanjut: Variasi Huruf ›</button>
+          <button type="button" id="cf-btn-variants-build" class="btn-primary modal-cta hidden">Lewati &amp; Buat Font</button>
           <button type="button" id="cf-btn-use-editor" class="btn-primary modal-cta hidden">Gunakan di Editor</button>
         </div>
       </div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=49"></script>
-  <script src="/static/custom-fonts.js?v=46"></script>
+  <script src="/static/app.js?v=64"></script>
+  <script src="/static/custom-fonts.js?v=64"></script>
 </body>
 </html>

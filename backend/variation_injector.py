@@ -26,6 +26,7 @@ Lima lapis keacakan agar huruf kembar & kata berulang tidak pernah terasa "copy-
 
 from __future__ import annotations
 from collections import deque
+import math
 import cv2
 import numpy as np
 from PIL import Image
@@ -80,6 +81,51 @@ class WordPose:
     ink_flow_bias: float        # gradien kepekatan tinta awal->akhir kata
     warp_phase_quadrant: int    # 0..3 kuadran fase deformasi anti-korelasi kata kembar
     spacing_mul: float          # pengali kerapatan spasi intra-kata
+
+
+@dataclass
+class LineTrajectory:
+    """Profil lintasan tulis unik per baris (naik-turun & miring alami, non-repetitif >=40 baris)."""
+    base_y_ratio: float = 0.0       # offset vertikal awal baris terhadap garis kertas (rasio line_h)
+    slope_ratio: float = 0.0        # kemiringan naik/turun sepanjang lebar baris (rasio line_h)
+    arch_ratio: float = 0.0         # lengkungan halus cembung/cekung (rasio line_h)
+    scurve_ratio: float = 0.0       # gelombang S halus sepanjang baris (rasio line_h)
+    wiggle_amp_ratio: float = 0.0   # riak lambat aperiodik (rasio line_h)
+    wiggle_freq: float = 2.13       # frekuensi inkomensurabel per baris
+    wiggle_phase: float = 0.0       # fase awal acak [0..2pi]
+    wave_phase1: float = 0.0        # fase harmonik karakter 1 khusus baris ini
+    wave_phase2: float = 0.0        # fase harmonik karakter 2 khusus baris ini
+    wave_phase3: float = 0.0        # fase harmonik karakter 3 khusus baris ini
+
+
+_LINE_AXIS_WEIGHTS = (1.6, 2.0, 1.5, 1.4, 1.1, 0.9, 0.9)
+_LINE_HISTORY_WINDOW = 40
+
+
+@dataclass
+class DashBulletSpec:
+    """Spesifikasi coretan penanda daftar '-' tulisan tangan (non-repetitif >=40 baris)."""
+    length_ratio: float       # panjang relatif terhadap font_size (0.62 .. 1.02)
+    angle_up_deg: float       # sudut agak naik kiri->kanan (+1.4 .. +8.6 derajat, tetap horizontal)
+    thickness_mul: float      # pengali ketebalan unik per coretan (0.76 .. 1.34)
+    curve_ratio: float        # lengkungan busur halus (-0.11 .. +0.13 x panjang)
+    taper_start: float        # ketebalan ujung kiri (pendaratan pena)
+    taper_mid: float          # ketebalan badan tengah (tekanan utama)
+    taper_end: float          # ketebalan ujung kanan (lecutan lepas pena)
+    y_shift_ratio: float      # variasi posisi vertikal tipis terhadap tengah x-height
+    end_flick_ratio: float    # sedikit ayunan ujung kanan
+    ink_opacity: float        # kepekatan tekanan pena
+    roughness: float          # tekstur serat bolpoin
+    grad_angle: float         # arah gradien tekanan tinta
+    grad_strength: float      # intensitas gradien tinta
+    alpha_gamma: float        # ketebalan sub-piksel
+    warp_seed: int            # seed deterministik micro-tremor & tekstur
+
+
+_DASH_AXIS_WEIGHTS = (2.0, 2.2, 2.0, 1.5, 1.2, 1.2, 1.1)
+_DASH_HISTORY_WINDOW = 40
+_VARIANT_AXIS_WEIGHTS = (2.2, 1.8, 2.0, 1.5, 1.4, 1.3, 1.3)
+_VARIANT_HISTORY_WINDOW = 40
 
 
 @dataclass
@@ -242,10 +288,16 @@ def pick_filtered_seed(
 ) -> Tuple[int, float]:
     """
     Pilih angka seed (0..999999) yang disaring berdasarkan batas level `chaos` (0.25..1.0).
+    Untuk font buatan sendiri (custom_micro), kepribadian global netral sehingga seed acak
+    langsung valid di seluruh rentang 0.0..1.0.
     Saat `chaos >= 0.995` (mode Auto / 100%), pemilihan seed sepenuhnya bebas.
     """
-    c = float(np.clip(chaos, 0.25, 1.0))
     entropy_rng = np.random.default_rng()
+    if isinstance(style, dict) and (style.get("is_custom") or style.get("custom_micro")):
+        seed = int(entropy_rng.integers(0, 999999))
+        return seed, float(np.clip(chaos, 0.0, 1.0))
+
+    c = float(np.clip(chaos, 0.25, 1.0))
     intensity = _style_intensity(style)
 
     if c >= 0.995:
@@ -278,21 +330,40 @@ class VariationInjector:
         seed: Optional[int] = None,
         ink_weight: str = "normal",
         chaos: float = 1.0,
+        fatigue: bool = False,
+        page_index: int = 0,
+        variant_prob: float = 0.0,
+        line_flow: float = 0.5,
     ):
         self.style = style
         self.var = style.get("variation", {})
         self.rng = np.random.default_rng(seed)
         self.ink_weight = ink_weight if ink_weight in WEIGHT_PROFILES else "normal"
-        self.chaos = float(np.clip(chaos, 0.25, 1.0))
-        # Font buatan sendiri dirender persis seperti glyph aslinya: seluruh variasi acak dimatikan
-        self.faithful = bool(style.get("is_custom") or style.get("faithful_render"))
-        if self.faithful:
-            self.chaos = 0.0
+        # Font buatan sendiri memakai mode micro-natural (jaga identitas huruf, hilangkan efek kaku)
+        self.custom_micro = bool(style.get("is_custom") or style.get("custom_micro"))
+        self.chaos = float(np.clip(chaos, 0.0, 1.0)) if self.custom_micro else float(np.clip(chaos, 0.25, 1.0))
+        self.fatigue_enabled = bool(fatigue)
+        self.page_index = max(0, int(page_index or 0))
+        self.variant_prob = float(np.clip(float(variant_prob or 0.0), 0.0, 1.0))
+        self.line_flow = float(np.clip(float(0.5 if line_flow is None else line_flow), 0.0, 1.0))
+        self._fatigue_t = 0.0
+        self.set_line_progress(0)
         self._char_step = 0
         self._ou_state = 0.0
         self._char_history: Dict[str, Deque[Tuple[float, ...]]] = {}
         self._word_history: Dict[str, Deque[Tuple[float, ...]]] = {}
+        self._line_history: Deque[Tuple[float, ...]] = deque(maxlen=_LINE_HISTORY_WINDOW)
+        self._dash_history: Deque[Tuple[float, ...]] = deque(maxlen=_DASH_HISTORY_WINDOW)
+        self._variant_pose_history: Deque[Tuple[float, ...]] = deque(maxlen=_VARIANT_HISTORY_WINDOW)
+        self._variant_last_idx: Dict[str, int] = {}
         self._last_quadrant: Dict[str, int] = {}
+        self._current_line_traj: LineTrajectory = LineTrajectory()
+        traj_seed = abs(int(seed)) if seed is not None else int(self.rng.integers(0, 1 << 31))
+        self._line_rng = np.random.default_rng([traj_seed, self.page_index, 0x4C494E45])
+        self._dash_rng = np.random.default_rng([traj_seed, self.page_index, 0x44415348])
+        self._variant_rng = np.random.default_rng([traj_seed, self.page_index, 0x56415249])
+        self._variant_pose_rng = np.random.default_rng([traj_seed, self.page_index, 0x56504F53])
+        self._wave_freq3_mul = float(self.rng.uniform(2.19, 2.31))  # ~sqrt(5), inkomensurabel
 
         # Kepribadian penulis untuk seed ini (diskalakan proporsional oleh chaos)
         self._style_name = str(style.get("name", "casual"))
@@ -330,43 +401,434 @@ class VariationInjector:
         freq2 = float(raw["baseline_wave_freq"] * golden_ratio_mul)
         phase2 = float(self.rng.uniform(0.0, 2.0 * np.pi))
 
-        self.session = SessionPersonality(
-            slant_shear=float(raw["slant_shear"] * c),
-            slant_rot_deg=float(raw["slant_rot_deg"] * c),
-            scale_x_bias=float(1.0 + (raw["scale_x_bias"] - 1.0) * c),
-            scale_y_bias=float(1.0 + (raw["scale_y_bias"] - 1.0) * c),
-            spacing_bias=float(raw["spacing_bias"] * c),
-            word_space_bias=float(1.0 + (raw["word_space_bias"] - 1.0) * c),
-            baseline_wave_amp=float(raw["baseline_wave_amp"] * c),
-            baseline_wave_freq=raw["baseline_wave_freq"],
-            baseline_wave_phase=raw["baseline_wave_phase"],
-            baseline_wave_freq2=freq2,
-            baseline_wave_phase2=phase2,
-            line_tilt_rad=float(raw["line_tilt_rad"] * c),
-            margin_wobble_px=float(raw["margin_wobble_px"] * c),
+        if self.custom_micro:
+            # Kepribadian global netral (identitas kemiringan & proporsi berasal dari tulisan tangan user sendiri)
+            self.session = SessionPersonality(
+                slant_shear=0.0,
+                slant_rot_deg=0.0,
+                scale_x_bias=1.0,
+                scale_y_bias=1.0,
+                spacing_bias=0.0,
+                word_space_bias=1.0,
+                baseline_wave_amp=float(0.014 * c),
+                baseline_wave_freq=raw["baseline_wave_freq"],
+                baseline_wave_phase=raw["baseline_wave_phase"],
+                baseline_wave_freq2=freq2,
+                baseline_wave_phase2=phase2,
+                line_tilt_rad=float(self.rng.uniform(-0.0045, 0.0045) * c),
+                margin_wobble_px=float(4.5 * c),
+            )
+        else:
+            self.session = SessionPersonality(
+                slant_shear=float(raw["slant_shear"] * c),
+                slant_rot_deg=float(raw["slant_rot_deg"] * c),
+                scale_x_bias=float(1.0 + (raw["scale_x_bias"] - 1.0) * c),
+                scale_y_bias=float(1.0 + (raw["scale_y_bias"] - 1.0) * c),
+                spacing_bias=float(raw["spacing_bias"] * c),
+                word_space_bias=float(1.0 + (raw["word_space_bias"] - 1.0) * c),
+                baseline_wave_amp=float(raw["baseline_wave_amp"] * c),
+                baseline_wave_freq=raw["baseline_wave_freq"],
+                baseline_wave_phase=raw["baseline_wave_phase"],
+                baseline_wave_freq2=freq2,
+                baseline_wave_phase2=phase2,
+                line_tilt_rad=float(raw["line_tilt_rad"] * c),
+                margin_wobble_px=float(raw["margin_wobble_px"] * c),
+            )
+
+    def set_line_progress(self, line_idx: int, lines_per_page: float = 22.0) -> float:
+        """Perbarui faktor kelelahan tangan bertahap [0.0..~0.95] mengikuti halaman & baris."""
+        if not self.fatigue_enabled:
+            self._fatigue_t = 0.0
+            return 0.0
+        u = max(0.0, float(self.page_index) + max(0.0, float(line_idx)) / max(float(lines_per_page), 12.0))
+        self._fatigue_t = float(1.0 - math.exp(-0.42 * u))
+        return self._fatigue_t
+
+    def begin_line(
+        self,
+        line_idx: int,
+        line_h: float = 48.0,
+        line_w: float = 1000.0,
+    ) -> LineTrajectory:
+        """
+        Hasilkan lintasan menulis unik per baris (naik-turun & kemiringan alami terhadap garis kertas)
+        dengan memori anti-pengulangan 40 baris terakhir agar pola tidak terasa berulang.
+        """
+        if not self.custom_micro:
+            self._current_line_traj = LineTrajectory()
+            return self._current_line_traj
+
+        m, f, lf = self.chaos, self._fatigue_t, self.line_flow
+        if lf <= 1e-6 or (m <= 1e-6 and f <= 1e-6):
+            self._current_line_traj = LineTrajectory()
+            return self._current_line_traj
+
+        # Skala alur vertikal independen (lf) tetap responsif di semua level Natural tanpa meluber keluar garis
+        flow_eff = float(min(1.22, ((0.38 + 0.62 * (m ** 1.15)) + 0.30 * f) * lf))
+
+        # Best-of-14 blue-noise repulsion terhadap seluruh 40 baris sebelumnya
+        k_cands = 14 if self._line_history else 1
+        candidates = []
+        for _ in range(k_cands):
+            u_y = float(self._line_rng.uniform(-1.0, 1.0))
+            u_slope = float(self._line_rng.uniform(-1.0, 1.0))
+            u_arch = float(self._line_rng.uniform(-1.0, 1.0))
+            u_scurve = float(self._line_rng.uniform(-1.0, 1.0))
+            u_wig_a = float(self._line_rng.uniform(-1.0, 1.0))
+            wig_freq = float(self._line_rng.uniform(1.65, 3.85))
+            wig_phase = float(self._line_rng.uniform(0.0, 2.0 * np.pi))
+            feat = (
+                u_y,
+                u_slope,
+                u_arch,
+                u_scurve,
+                u_wig_a,
+                float(math.sin(wig_phase)),
+                float(math.cos(wig_phase)),
+            )
+            candidates.append((feat, (u_y, u_slope, u_arch, u_scurve, u_wig_a, wig_freq, wig_phase)))
+
+        if self._line_history and len(candidates) > 1:
+            hist_list = list(self._line_history)
+            best_score = -1.0
+            best_pair = candidates[0]
+            for feat, payload in candidates:
+                min_dist = float("inf")
+                for h_idx, prev in enumerate(hist_list):
+                    # Repulsi aktif sepanjang seluruh jendela 40 baris (bukan hanya 3 baris terakhir)
+                    rec = 1.0 / (1.0 + 0.045 * h_idx)
+                    dist_sq = 0.0
+                    for a, b, w in zip(feat, prev, _LINE_AXIS_WEIGHTS):
+                        diff = a - b
+                        dist_sq += w * diff * diff
+                    scaled = (dist_sq ** 0.5) / rec
+                    if scaled < min_dist:
+                        min_dist = scaled
+                if min_dist > best_score:
+                    best_score = min_dist
+                    best_pair = (feat, payload)
+            best_feat, best_payload = best_pair
+        else:
+            best_feat, best_payload = candidates[0]
+
+        self._line_history.appendleft(best_feat)
+        u_y, u_slope, u_arch, u_scurve, u_wig_a, wig_freq, wig_phase = best_payload
+
+        # Redam sebagian state OU antarbaris agar awal baris baru mulai dari posisi organik baru
+        self._ou_state *= 0.35
+
+        self._current_line_traj = LineTrajectory(
+            base_y_ratio=float(u_y * 0.055 * flow_eff),
+            slope_ratio=float(u_slope * 0.088 * flow_eff),
+            arch_ratio=float(u_arch * 0.064 * flow_eff),
+            scurve_ratio=float(u_scurve * 0.052 * flow_eff),
+            wiggle_amp_ratio=float((0.018 + 0.024 * abs(u_wig_a)) * flow_eff),
+            wiggle_freq=wig_freq,
+            wiggle_phase=wig_phase,
+            wave_phase1=float(self._line_rng.uniform(0.0, 2.0 * np.pi)),
+            wave_phase2=float(self._line_rng.uniform(0.0, 2.0 * np.pi)),
+            wave_phase3=float(self._line_rng.uniform(0.0, 2.0 * np.pi)),
+        )
+        return self._current_line_traj
+
+    def next_dash_bullet(self) -> DashBulletSpec:
+        """
+        Hasilkan coretan penanda '-' tulisan tangan yang lebih panjang, ketebalan bervariasi,
+        agak naik beberapa derajat (tetap horizontal), dan tidak terulang selama >=40 baris.
+        """
+        f = self._fatigue_t
+        k_cands = 14 if self._dash_history else 1
+        candidates = []
+        for _ in range(k_cands):
+            u_len = float(self._dash_rng.uniform(-1.0, 1.0))
+            u_ang = float(self._dash_rng.uniform(-1.0, 1.0))
+            u_thick = float(self._dash_rng.uniform(-1.0, 1.0))
+            u_curve = float(self._dash_rng.uniform(-1.0, 1.0))
+            u_ts = float(self._dash_rng.uniform(-1.0, 1.0))
+            u_te = float(self._dash_rng.uniform(-1.0, 1.0))
+            u_y = float(self._dash_rng.uniform(-1.0, 1.0))
+            feat = (u_len, u_ang, u_thick, u_curve, u_ts, u_te, u_y)
+            candidates.append((feat, feat))
+
+        if self._dash_history and len(candidates) > 1:
+            hist_list = list(self._dash_history)
+            best_score = -1.0
+            best_feat = candidates[0][0]
+            for feat, _ in candidates:
+                min_dist = float("inf")
+                for h_idx, prev in enumerate(hist_list):
+                    rec = 1.0 / (1.0 + 0.045 * h_idx)
+                    dist_sq = 0.0
+                    for a, b, w in zip(feat, prev, _DASH_AXIS_WEIGHTS):
+                        diff = a - b
+                        dist_sq += w * diff * diff
+                    scaled = (dist_sq ** 0.5) / rec
+                    if scaled < min_dist:
+                        min_dist = scaled
+                if min_dist > best_score:
+                    best_score = min_dist
+                    best_feat = feat
+        else:
+            best_feat = candidates[0][0]
+
+        self._dash_history.appendleft(best_feat)
+        u_len, u_ang, u_thick, u_curve, u_ts, u_te, u_y = best_feat
+
+        # Panjang coretan nyata (~0.62 .. 1.02 x font_size; sedikit melebar saat tangan lelah)
+        length_ratio = float(np.clip(0.81 + u_len * (0.19 + 0.05 * f) + 0.04 * f, 0.58, 1.12))
+        # Sudut agak naik beberapa derajat kiri->kanan (+1.4 .. +8.6 deg, tetap horizontal natural)
+        angle_up_deg = float(np.clip(4.9 + u_ang * (3.5 + 1.1 * f), 0.8, 10.4))
+        # Ketebalan berbeda-beda tiap penanda (0.76 .. 1.34x ketebalan pena dasar)
+        thickness_mul = float(np.clip(1.03 + u_thick * (0.28 + 0.06 * f), 0.72, 1.40))
+        # Lengkungan halus busur tangan (bukan garis penggaris lurus)
+        curve_ratio = float(np.clip(u_curve * (0.11 + 0.03 * f), -0.15, 0.15))
+        # Profil tekanan pena sepanjang coretan (mendarat -> tekan -> lepas tipis di kanan)
+        taper_start = float(np.clip(0.84 + u_ts * 0.20, 0.58, 1.08))
+        taper_mid = float(np.clip(1.08 + float(self._dash_rng.uniform(-0.12, 0.14)), 0.90, 1.26))
+        taper_end = float(np.clip(0.62 + u_te * 0.22, 0.36, 0.90))
+        # Variasi ketinggian halus di sekitar tengah x-height
+        y_shift_ratio = float(np.clip(u_y * (0.065 + 0.025 * f), -0.10, 0.10))
+        end_flick_ratio = float(self._dash_rng.uniform(-0.045, 0.075))
+
+        _, _, g_mid = _FAITHFUL_WEIGHT.get(self.ink_weight, (1, 0, 1.0))
+        alpha_gamma = float(np.clip(g_mid + float(self._dash_rng.uniform(-0.08, 0.08)), 0.78, 1.22))
+        ink_opacity = float(np.clip(0.95 - float(self._dash_rng.uniform(0.0, 0.11 + 0.08 * f)), 0.76, 1.0))
+        roughness = float(0.14 + 0.12 * f)
+        grad_angle = float(self._dash_rng.uniform(0.0, 2.0 * np.pi))
+        grad_strength = float(0.10 + 0.08 * f)
+        warp_seed = int(self._dash_rng.integers(1, 1 << 30))
+
+        return DashBulletSpec(
+            length_ratio=length_ratio,
+            angle_up_deg=angle_up_deg,
+            thickness_mul=thickness_mul,
+            curve_ratio=curve_ratio,
+            taper_start=taper_start,
+            taper_mid=taper_mid,
+            taper_end=taper_end,
+            y_shift_ratio=y_shift_ratio,
+            end_flick_ratio=end_flick_ratio,
+            ink_opacity=ink_opacity,
+            roughness=roughness,
+            grad_angle=grad_angle,
+            grad_strength=grad_strength,
+            alpha_gamma=alpha_gamma,
+            warp_seed=warp_seed,
+        )
+
+    def pick_variant_index(self, char: str, num_variants: int) -> Optional[int]:
+        """
+        Tentukan secara deterministik apakah huruf `char` diganti ke salah satu variasi custom-nya
+        berdasarkan peluang `self.variant_prob` (monoton ketat terhadap persentase & sensitif seed).
+        """
+        if num_variants <= 0:
+            return None
+        # Selalu konsumsi tuple tetap (roll, u_pick, u_alt) agar urutan roll 100% monoton saat slider digeser
+        roll = float(self._variant_rng.random())
+        u_pick = float(self._variant_rng.random())
+        u_alt = float(self._variant_rng.random())
+        if self.variant_prob <= 1e-6 or roll >= self.variant_prob:
+            return None
+        if num_variants == 1:
+            return 0
+        prev = self._variant_last_idx.get(char)
+        pick = min(num_variants - 1, int(u_pick * num_variants))
+        if prev is not None and pick == prev:
+            step = 1 + min(num_variants - 2, int(u_alt * (num_variants - 1)))
+            pick = (pick + step) % num_variants
+        self._variant_last_idx[char] = pick
+        return pick
+
+    def enhance_variant_char(self, var: CharVariation, font_size: int, char: str) -> CharVariation:
+        """
+        Beri detail kemiringan & lekukan halus non-repetitif sepanjang 40 baris pada setiap kemunculan
+        huruf variasi agar bentuk variasi selalu terasa unik tanpa merusak anatomi hurufnya.
+        """
+        m_eff = max(self.chaos, 0.38)
+        f = self._fatigue_t
+        k_cands = 14 if self._variant_pose_history else 1
+        candidates = []
+        for _ in range(k_cands):
+            u_rot = float(self._variant_pose_rng.uniform(-1.0, 1.0))
+            u_shear = float(self._variant_pose_rng.uniform(-1.0, 1.0))
+            u_curve = float(self._variant_pose_rng.uniform(-1.0, 1.0))
+            u_ztop = float(self._variant_pose_rng.uniform(-1.0, 1.0))
+            u_zbot = float(self._variant_pose_rng.uniform(-1.0, 1.0))
+            q_ang = float(self._variant_pose_rng.uniform(0.0, 2.0 * np.pi))
+            feat = (u_rot, u_shear, u_curve, u_ztop, u_zbot, math.sin(q_ang), math.cos(q_ang))
+            candidates.append((feat, (u_rot, u_shear, u_curve, u_ztop, u_zbot, q_ang)))
+
+        if self._variant_pose_history and len(candidates) > 1:
+            hist_list = list(self._variant_pose_history)
+            best_score = -1.0
+            best_pair = candidates[0]
+            for feat, payload in candidates:
+                min_dist = float("inf")
+                for h_idx, prev in enumerate(hist_list):
+                    rec = 1.0 / (1.0 + 0.045 * h_idx)
+                    dist_sq = 0.0
+                    for a, b, w in zip(feat, prev, _VARIANT_AXIS_WEIGHTS):
+                        diff = a - b
+                        dist_sq += w * diff * diff
+                    scaled = (dist_sq ** 0.5) / rec
+                    if scaled < min_dist:
+                        min_dist = scaled
+                if min_dist > best_score:
+                    best_score = min_dist
+                    best_pair = (feat, payload)
+            best_feat, best_payload = best_pair
+        else:
+            best_feat, best_payload = candidates[0]
+
+        self._variant_pose_history.appendleft(best_feat)
+        u_rot, u_shear, u_curve, u_ztop, u_zbot, q_ang = best_payload
+
+        rot_delta = u_rot * (2.8 * m_eff + 2.4 * f)
+        shear_delta = u_shear * (0.032 * m_eff + 0.035 * f)
+        extra_elastic = font_size * (0.012 + 0.014 * abs(u_curve)) * (0.75 + 0.45 * m_eff + 0.45 * f)
+        z_amp = float(np.clip(font_size * (0.022 * m_eff + 0.022 * f), 0.0, 1.9))
+        quad_bits = int((q_ang / (2.0 * np.pi)) * 4.0) & 0x3
+        new_warp_seed = ((quad_bits & 0x3) << 29) | int(self._variant_pose_rng.integers(1, 1 << 29))
+
+        return CharVariation(
+            rotation_deg=float(np.clip(var.rotation_deg + rot_delta, -12.5, 13.5)),
+            baseline_shift_px=var.baseline_shift_px,
+            scale_x=float(np.clip(var.scale_x * (1.0 + u_curve * 0.028 * m_eff), 0.86, 1.15)),
+            scale_y=float(np.clip(var.scale_y * (1.0 - u_curve * 0.024 * m_eff), 0.86, 1.15)),
+            shear_x=float(np.clip(var.shear_x + shear_delta, -0.15, 0.17)),
+            ink_opacity=var.ink_opacity,
+            x_offset_px=var.x_offset_px,
+            stroke_hi=var.stroke_hi,
+            morph_delta=var.morph_delta,
+            elastic_amp=float(np.clip(max(var.elastic_amp, extra_elastic), 0.0, 1.85)),
+            roughness=max(var.roughness, float(0.10 * m_eff)),
+            grad_angle=q_ang,
+            grad_strength=max(var.grad_strength, float(0.08 * m_eff)),
+            warp_seed=new_warp_seed,
+            alpha_gamma=var.alpha_gamma,
+            nib_pressure=var.nib_pressure,
+            zone_top_px=float(np.clip(var.zone_top_px + u_ztop * z_amp, -2.2, 2.2)),
+            zone_bot_px=float(np.clip(var.zone_bot_px + u_zbot * z_amp, -2.2, 2.2)),
         )
 
     def line_start_offset(self) -> float:
         """Offset horizontal acak tiap awal baris agar rata kiri terasa alami."""
-        return float(self.rng.uniform(2.0, 2.0 + self.session.margin_wobble_px))
+        if self.custom_micro:
+            m, f = self.chaos, self._fatigue_t
+            flow = float(m ** 1.35)
+            wobble = (4.5 * m + 7.5 * flow) + (12.0 * f)
+            if wobble <= 1e-6:
+                return 2.0
+            return float(self.rng.uniform(2.0, 2.0 + wobble))
+        wobble = self.session.margin_wobble_px + (10.0 * self._fatigue_t)
+        return float(self.rng.uniform(2.0, 2.0 + wobble))
 
     def indent_jitter_x(self) -> float:
-        """Mikro-jitter horizontal halus (+/- 1..3 px skala chaos) agar indentasi tetap organik."""
-        if self.faithful:
-            return 0.0
-        amp = 1.0 + 2.0 * self.chaos
+        """Mikro-jitter horizontal halus agar indentasi tetap organik."""
+        if self.custom_micro:
+            m, f = self.chaos, self._fatigue_t
+            amp = 1.6 * m + 1.8 * float(m ** 1.35) + 2.6 * f
+            if amp <= 1e-6:
+                return 0.0
+            return float(self.rng.uniform(-amp, amp))
+        amp = 1.0 + 2.0 * self.chaos + 2.2 * self._fatigue_t
         return float(self.rng.uniform(-amp, amp))
 
-    def line_tilt_offset(self, rel_x: float) -> float:
-        """Kemiringan halus baris tulisan berdasarkan kepribadian seed."""
-        return float(rel_x * self.session.line_tilt_rad)
+    def line_tilt_offset(
+        self,
+        rel_x: float,
+        line_w: Optional[float] = None,
+        line_h: Optional[float] = None,
+    ) -> float:
+        """
+        Offset vertikal lintasan baris tulisan (naik-turun & miring organik sepanjang baris).
+        Untuk font buatan sendiri, mengikuti lintasan non-repetitif 40 baris yang lembut
+        (masih dalam koridor baris kertas, boleh menyentuh garis tipis secara alami).
+        """
+        if self.custom_micro:
+            m, f, lf = self.chaos, self._fatigue_t, self.line_flow
+            if lf <= 1e-6 or (m <= 1e-6 and f <= 1e-6):
+                return 0.0
+            tr = self._current_line_traj
+            eff_w = max(float(line_w or 1000.0), 160.0)
+            eff_h = max(float(line_h or 48.0), 18.0)
+            t = float(np.clip(float(rel_x) / eff_w, 0.0, 1.0))
+            raw_ratio = (
+                tr.base_y_ratio
+                + tr.slope_ratio * (t - 0.42)
+                + tr.arch_ratio * (4.0 * t * (1.0 - t) - 0.55)
+                + tr.scurve_ratio * math.sin(2.0 * math.pi * t)
+                + tr.wiggle_amp_ratio * math.sin(tr.wiggle_freq * 2.0 * math.pi * t + tr.wiggle_phase)
+                + (0.022 * f * lf * t)
+            )
+            # Koridor aman asimetris: sedikit lebih leluasa di atas garis, terbatas ketat ke bawah
+            up_lim = (0.145 + 0.030 * f) * (0.40 + 0.60 * lf)
+            dn_lim = (0.105 + 0.024 * f) * (0.40 + 0.60 * lf)
+            if raw_ratio >= 0.0:
+                clamped = dn_lim * math.tanh(raw_ratio / max(dn_lim, 1e-6))
+            else:
+                clamped = -up_lim * math.tanh((-raw_ratio) / max(up_lim, 1e-6))
+            return float(clamped * eff_h)
+
+        extra_tilt = 0.004 * self._fatigue_t
+        raw_dy = float(rel_x * (self.session.line_tilt_rad + extra_tilt))
+        if line_h is not None and line_h > 0:
+            lim = float((0.28 + 0.05 * self._fatigue_t) * float(line_h))
+            return float(lim * math.tanh(raw_dy / max(lim, 1e-6)))
+        return raw_dy
+
+    def clamp_total_vertical_offset(self, total_dy: float, line_h: float, scale: float = 1.0) -> float:
+        """
+        Batas koridor gabungan (tilt_dy + word_dy + baseline_shift_px) khusus font custom
+        agar ketiga lapis vertikal tidak saling menumpuk sampai tulisan amblas di bawah garis kertas.
+        """
+        if not self.custom_micro:
+            return float(total_dy)
+        lf = self.line_flow
+        if lf <= 1e-6 or (self.chaos <= 1e-6 and self._fatigue_t <= 1e-6):
+            return 0.0
+        eff_h = max(float(line_h or 48.0), 18.0) * max(float(scale), 0.25)
+        f = self._fatigue_t
+        up_cap = eff_h * (0.040 + 0.145 * lf + 0.025 * f * lf)
+        dn_cap = eff_h * (0.030 + 0.105 * lf + 0.022 * f * lf)
+        if total_dy >= 0.0:
+            return float(dn_cap * math.tanh(total_dy / max(dn_cap, 1e-6)))
+        return float(-up_cap * math.tanh((-total_dy) / max(up_cap, 1e-6)))
+
+    def char_spacing_jitter(self, char_spacing_v: float) -> float:
+        """Variasi ritme jarak antarhuruf dalam satu kata."""
+        if self.custom_micro:
+            m, f = self.chaos, self._fatigue_t
+            if m <= 1e-6 and f <= 1e-6:
+                return 0.0
+            amp = 0.11 * m + 0.15 * f
+            return float(self.rng.uniform(-amp * 0.65, amp * 1.0) + 0.055 * f)
+        c_eff = min(1.38, self.chaos + 0.42 * self._fatigue_t)
+        return float(
+            self.rng.uniform(-char_spacing_v * 0.55, char_spacing_v * 0.85) * c_eff
+            + self.session.spacing_bias
+            + 0.05 * self._fatigue_t
+        )
+
+    def word_spacing_factor(self, w_var: float) -> float:
+        """Pengali ritme jarak antarkata (1.0 saat 0% kaku, organik saat natural/lelah)."""
+        if self.custom_micro:
+            m, f = self.chaos, self._fatigue_t
+            if m <= 1e-6 and f <= 1e-6:
+                return 1.0
+            amp = 0.16 * m + 0.24 * f
+            bias = 1.0 + 0.09 * f
+            return float(bias * (1.0 + self.rng.uniform(-amp * 0.55, amp * 1.0)))
+        c_eff = min(1.38, self.chaos + 0.42 * self._fatigue_t)
+        jitter = float(self.rng.uniform(-w_var * 0.6, w_var * 1.1) * c_eff)
+        return float(self.session.word_space_bias * (1.0 + 0.08 * self._fatigue_t) * (1.0 + jitter))
 
     def begin_word(self, word: str) -> WordPose:
         """
         Hasilkan mikro-pose unik tingkat kata (Lapis 2) dengan anti-echo terhadap
         3 kemunculan terakhir kata yang sama agar pengulangan kata tidak terasa seragam.
         """
-        if self.faithful:
+        if self.custom_micro and self.chaos <= 1e-6 and self._fatigue_t <= 1e-6:
             return WordPose(
                 word_tilt_rad=0.0,
                 word_y_offset_px=0.0,
@@ -377,7 +839,7 @@ class VariationInjector:
                 spacing_mul=1.0,
             )
         key = "".join(ch for ch in (word or "").lower() if ch.isalnum())
-        c = self.chaos
+        c = min(1.38, self.chaos + 0.42 * self._fatigue_t)
         scale_i = self._intensity
         history = self._word_history.get(key) if len(key) >= 2 else None
         k_cands = 5 if history else 1
@@ -414,12 +876,23 @@ class VariationInjector:
             self._word_history[key].appendleft(best_feat)
 
         u_tilt, u_y, env_mode, quad, u_sp = best_payload
-        max_tilt = 0.013 * scale_i * c
-        word_tilt = float(u_tilt * max_tilt)
-        word_y = float(u_y * 0.055 * scale_i * c)
-        env_amp = float(self.rng.uniform(0.025, 0.068) * min(scale_i, 1.2) * c)
-        ink_flow = float(self.rng.uniform(-0.08, 0.08) * (0.4 + 0.6 * c))
-        spacing_mul = float(1.0 + u_sp * 0.055 * scale_i * c)
+        if self.custom_micro:
+            m, f, lf = self.chaos, self._fatigue_t, self.line_flow
+            flow = float(m ** 1.35)
+            v_flow = float(min(1.22, ((0.38 + 0.62 * (m ** 1.15)) + 0.30 * f) * lf))
+            # Naik-turun & kemiringan antarkata diskalakan independen oleh line_flow; spasi/tinta tetap ikut Natural
+            word_tilt = float(u_tilt * (0.005 * m + 0.009 * v_flow + 0.007 * f) * lf)
+            word_y = float(u_y * (0.020 * m + 0.036 * v_flow + 0.024 * f) * lf)
+            env_amp = float(self.rng.uniform(0.010, 0.024) * (m + 1.1 * f))
+            ink_flow = float(self.rng.uniform(-0.04, 0.04) * (m + 1.1 * f))
+            spacing_mul = float(1.0 + u_sp * (0.042 * m + 0.030 * flow + 0.075 * f))
+        else:
+            max_tilt = 0.013 * scale_i * c
+            word_tilt = float(u_tilt * max_tilt)
+            word_y = float(u_y * 0.055 * scale_i * c)
+            env_amp = float(self.rng.uniform(0.025, 0.068) * min(scale_i, 1.2) * c)
+            ink_flow = float(self.rng.uniform(-0.08, 0.08) * (0.4 + 0.6 * c))
+            spacing_mul = float(1.0 + u_sp * 0.055 * scale_i * c)
 
         return WordPose(
             word_tilt_rad=word_tilt,
@@ -445,38 +918,168 @@ class VariationInjector:
         """
         v = self.var
         s = self.session
-        c = self.chaos
+        c = min(1.38, self.chaos + 0.42 * self._fatigue_t)
         profile = WEIGHT_PROFILES[self.ink_weight]
         self._char_step += 1
 
-        if self.faithful:
-            tiny = char is not None and char in _TINY_PUNCT
-            stroke_f, morph_f, gamma_f = _FAITHFUL_WEIGHT[self.ink_weight]
+        if self.custom_micro:
+            m, f = self.chaos, self._fatigue_t
+            is_tiny_punct = char is not None and char in _TINY_PUNCT
+            stroke_f, morph_f, gamma_mid = _FAITHFUL_WEIGHT[self.ink_weight]
             if font_size < 25:
                 stroke_f = min(stroke_f, 1)
-            if tiny or font_size < 22:
+            if is_tiny_punct or font_size < 22:
                 morph_f = 0
-            if tiny:
-                gamma_f = min(gamma_f, 1.0)
+            if is_tiny_punct:
+                gamma_mid = min(gamma_mid, 1.0)
+
+            # Mode 0% (Asli Kaku) & tanpa lelah -> 100% murni tanpa variasi
+            if m <= 1e-6 and f <= 1e-6:
+                return CharVariation(
+                    rotation_deg=0.0,
+                    baseline_shift_px=0.0,
+                    scale_x=1.0,
+                    scale_y=1.0,
+                    shear_x=0.0,
+                    ink_opacity=1.0,
+                    x_offset_px=0.0,
+                    stroke_hi=stroke_f,
+                    morph_delta=morph_f,
+                    elastic_amp=0.0,
+                    roughness=0.0,
+                    grad_angle=0.0,
+                    grad_strength=0.0,
+                    warp_seed=0,
+                    alpha_gamma=gamma_mid,
+                    nib_pressure=1.0,
+                    zone_top_px=0.0,
+                    zone_bot_px=0.0,
+                )
+
+            # Lapis 1 (Micro-Natural + Progressive Fatigue): jaga identitas huruf asli,
+            # hilangkan kemiripan piksel copy-paste & kaku tegak lurus
+            ch_key = char if (char is not None and not is_tiny_punct and not char.isspace()) else None
+            history = self._char_history.get(ch_key) if ch_key is not None else None
+            k_cands = 5 if history else 1
+            cands = []
+            for _ in range(k_cands):
+                u_rot = float(self.rng.uniform(-1.0, 1.0))
+                u_shear = float(self.rng.uniform(-1.0, 1.0))
+                u_scale = float(self.rng.uniform(-1.0, 1.0))
+                u_aspect = float(self.rng.uniform(-1.0, 1.0))
+                u_bounce = float(self.rng.uniform(-1.0, 1.0))
+                u_gamma = float(self.rng.uniform(-1.0, 1.0))
+                u_ztop = 0.0 if is_tiny_punct else float(self.rng.uniform(-1.0, 1.0))
+                u_zbot = 0.0 if is_tiny_punct else float(self.rng.uniform(-1.0, 1.0))
+                feat = (u_rot, u_shear, u_scale, u_aspect, u_bounce, u_gamma, u_ztop, u_zbot, 0.0)
+                cands.append((feat, (u_rot, u_shear, u_scale, u_aspect, u_bounce, u_gamma, u_ztop, u_zbot)))
+            best_feat, best_raw = _pick_repelled_candidate(
+                cands,
+                list(history) if history else (),
+                _CHAR_AXIS_WEIGHTS,
+                _CHAR_RECENCY_WEIGHTS,
+            )
+            if ch_key is not None:
+                if ch_key not in self._char_history:
+                    self._char_history[ch_key] = deque(maxlen=4)
+                self._char_history[ch_key].appendleft(best_feat)
+            u_rot, u_shear, u_scale, u_aspect, u_bounce, u_gamma, u_ztop, u_zbot = best_raw
+
+            flow = float(m ** 1.35)
+            tr = self._current_line_traj
+
+            # Sudut pena organik (bentuk huruf tetap utuh, hanya kemiringan menulisnya hidup)
+            rot = float(np.clip(u_rot * (2.6 * m + 2.8 * flow + 4.5 * f) + (1.4 * f), -11.5, 12.5))
+            shear = float(np.clip(u_shear * (0.030 * m + 0.065 * f) + (0.036 * f), -0.14, 0.16))
+
+            # Alur baseline aperiodik 3-harmonik + OU random walk (diskalakan independen oleh line_flow)
+            lf = self.line_flow
+            if lf <= 1e-6:
+                self._ou_state = 0.0
+                baseline = 0.0
+            else:
+                v_flow = float(min(1.22, ((0.38 + 0.62 * (m ** 1.15)) + 0.30 * f) * lf))
+                harm1 = math.sin(self._char_step * s.baseline_wave_freq + s.baseline_wave_phase + tr.wave_phase1)
+                harm2 = math.sin(self._char_step * s.baseline_wave_freq2 + s.baseline_wave_phase2 + tr.wave_phase2)
+                harm3 = math.sin(self._char_step * (s.baseline_wave_freq * self._wave_freq3_mul) + tr.wave_phase3)
+                wave_amp = (0.011 * m + 0.020 * v_flow + 0.016 * f) * lf
+                wave_y = (0.50 * harm1 + 0.30 * harm2 + 0.20 * harm3) * wave_amp * font_size
+                ou_sigma = font_size * (0.0085 * m + 0.0125 * v_flow + 0.011 * f) * lf
+                ou_cap = max(font_size * (0.026 * m + 0.034 * v_flow + 0.030 * f) * lf, 0.25)
+                self._ou_state = float(np.clip(0.74 * self._ou_state + self.rng.normal(0.0, ou_sigma), -ou_cap, ou_cap))
+                char_bounce = u_bounce * font_size * (0.015 * m + 0.020 * v_flow + 0.019 * f) * lf
+                b_up = 0.115 * font_size * (0.35 + 0.65 * lf)
+                b_dn = 0.090 * font_size * (0.35 + 0.65 * lf)
+                baseline = float(np.clip(wave_y + self._ou_state + char_bounce, -b_up, b_dn))
+
+            # Mikro-skala & aspek tetap sangat ketat agar anatomi huruf asli 98% utuh
+            env_delta = 0.0
+            if word_pose is not None and not is_tiny_punct:
+                t_pos = float(np.clip(char_norm_pos, 0.0, 1.0))
+                if word_pose.envelope_mode == 1:
+                    env_delta = (t_pos - 0.5) * 2.0 * word_pose.envelope_amp
+                elif word_pose.envelope_mode == 2:
+                    env_delta = (0.5 - t_pos) * 2.0 * word_pose.envelope_amp
+                elif word_pose.envelope_mode == 3:
+                    env_delta = (1.0 - ((t_pos - 0.5) * 2.0) ** 2 - 0.5) * 2.0 * word_pose.envelope_amp
+            size_v = 0.038 * m + 0.060 * f
+            aspect_v = 0.028 * m + 0.048 * f
+            base_scale = 1.0 + (u_scale * size_v * 0.65) + env_delta
+            scale_x = float(np.clip(base_scale + u_aspect * aspect_v * 0.85, 0.88, 1.13))
+            scale_y = float(np.clip(base_scale - u_aspect * aspect_v * 0.85, 0.88, 1.13))
+
+            # Mikro-elastic warp tetap sangat halus (tidak mendistorsi bentuk huruf asli)
+            elastic_raw = font_size * (0.011 * m + 0.025 * f) * float(self.rng.uniform(0.72, 1.25))
+            elastic_amp = float(np.clip(elastic_raw, 0.0, 1.55))
+
+            # Zona ascender/descender hanya longgar perlahan saat tangan lelah aktif
+            if is_tiny_punct or font_size < 14 or f <= 1e-6:
+                zone_top_px = 0.0
+                zone_bot_px = 0.0
+            else:
+                z_mul = 1.0 if (char is None or char in _TAILED_OR_TALL) else 0.55
+                z_amp = float(np.clip(font_size * 0.036 * f * z_mul, 0.0, 2.2))
+                zone_top_px = float(u_ztop * z_amp)
+                zone_bot_px = float(u_zbot * z_amp)
+
+            x_jitter = float(self.rng.uniform(-1.0, 1.0) * (0.45 * m + 0.95 * f))
+            opacity = float(np.clip(1.0 - self.rng.uniform(0.0, 0.055 * m + 0.13 * f), 0.76, 1.0))
+            alpha_gamma = float(np.clip(gamma_mid + u_gamma * (0.055 * m + 0.085 * f), 0.78, 1.22))
+            if is_tiny_punct:
+                alpha_gamma = min(alpha_gamma, 1.02)
+            flow_shift = (word_pose.ink_flow_bias * (0.5 - float(np.clip(char_norm_pos, 0.0, 1.0)))) if word_pose else 0.0
+            nib_pressure = float(np.clip(1.0 + flow_shift + self.rng.uniform(-0.03, 0.03) * (m + f), 0.88, 1.10))
+            roughness = float(0.10 * m + 0.18 * f)
+            grad_angle = float(self.rng.uniform(0, 2 * np.pi))
+            grad_strength = float(0.07 * m + 0.15 * f)
+
+            quad_bits = int(word_pose.warp_phase_quadrant) if word_pose is not None else int(self.rng.integers(0, 4))
+            if ch_key is not None:
+                prev_q = self._last_quadrant.get(ch_key)
+                if prev_q is not None and prev_q == quad_bits:
+                    quad_bits = (quad_bits + 1 + int(self.rng.integers(0, 3))) & 0x3
+                self._last_quadrant[ch_key] = quad_bits
+            warp_seed = ((quad_bits & 0x3) << 29) | int(self.rng.integers(0, 1 << 29))
+
             return CharVariation(
-                rotation_deg=0.0,
-                baseline_shift_px=0.0,
-                scale_x=1.0,
-                scale_y=1.0,
-                shear_x=0.0,
-                ink_opacity=1.0,
-                x_offset_px=0.0,
+                rotation_deg=rot,
+                baseline_shift_px=baseline,
+                scale_x=scale_x,
+                scale_y=scale_y,
+                shear_x=shear,
+                ink_opacity=opacity,
+                x_offset_px=x_jitter,
                 stroke_hi=stroke_f,
                 morph_delta=morph_f,
-                elastic_amp=0.0,
-                roughness=0.0,
-                grad_angle=0.0,
-                grad_strength=0.0,
-                warp_seed=0,
-                alpha_gamma=gamma_f,
-                nib_pressure=1.0,
-                zone_top_px=0.0,
-                zone_bot_px=0.0,
+                elastic_amp=elastic_amp,
+                roughness=roughness,
+                grad_angle=grad_angle,
+                grad_strength=grad_strength,
+                warp_seed=warp_seed,
+                alpha_gamma=alpha_gamma,
+                nib_pressure=nib_pressure,
+                zone_top_px=zone_top_px,
+                zone_bot_px=zone_bot_px,
             )
 
         is_tiny_punct = char is not None and char in _TINY_PUNCT

@@ -224,6 +224,7 @@ def compose_batch(
     output_stem = _safe_output_stem(output_stem, prefix="handwriting")
 
     n_pages = len(rgb_pages)
+    owned_watermarked: List[Image.Image] = []
     if watermark:
         export_pages: List[Image.Image] = []
         for w_idx, im in enumerate(rgb_pages, start=1):
@@ -236,7 +237,9 @@ def compose_batch(
                 current_page=w_idx,
                 total_pages=n_pages,
             )
-            export_pages.append(apply_watermark(im))
+            wm_im = apply_watermark(im)
+            owned_watermarked.append(wm_im)
+            export_pages.append(wm_im)
     else:
         export_pages = list(rgb_pages)
 
@@ -361,6 +364,13 @@ def compose_batch(
     except ExportCancelledError:
         _cleanup_partial_paths([*temp_files, zip_path])
         raise
+    finally:
+        for wm_im in owned_watermarked:
+            try:
+                wm_im.close()
+            except Exception:
+                pass
+        owned_watermarked.clear()
 
 
 def compose_preview(

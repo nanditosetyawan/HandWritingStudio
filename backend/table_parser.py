@@ -109,7 +109,11 @@ def _split_tsv_cells(line: str) -> Optional[List[str]]:
     return parts
 
 
-def _normalize_table(raw_rows: List[List[str]], has_sep_after_first: bool) -> TableBlock:
+def _normalize_table(
+    raw_rows: List[List[str]],
+    has_sep_after_first: bool,
+    force_no_header: bool = False,
+) -> TableBlock:
     """Samakan jumlah kolom semua baris dan pisahkan header + data rows."""
     # Tentukan jumlah kolom target (maksimum yang masuk akal, batas 8 kolom agar terbaca di kertas)
     col_counts = [len(r) for r in raw_rows]
@@ -129,6 +133,9 @@ def _normalize_table(raw_rows: List[List[str]], has_sep_after_first: bool) -> Ta
     if not norm_rows:
         return TableBlock()
 
+    if force_no_header:
+        return TableBlock(headers=[], rows=norm_rows, has_header=False)
+
     if has_sep_after_first or len(norm_rows) >= 2:
         return TableBlock(
             headers=norm_rows[0],
@@ -141,8 +148,29 @@ def _normalize_table(raw_rows: List[List[str]], has_sep_after_first: bool) -> Ta
 def _try_consume_pipe_table(lines: List[str], start: int) -> Optional[Tuple[TableBlock, int]]:
     """Coba konsumsi blok tabel Markdown pipe mulai dari indeks `start`."""
     first_cells = _split_pipe_cells(lines[start])
-    if first_cells is None or _is_md_separator(first_cells):
+    if first_cells is None:
         return None
+
+    # Lanjutan tabel tanpa header: diawali baris pemisah `| --- | --- |` diikuti >=1 baris isi
+    if _is_md_separator(first_cells):
+        sep_cols = len(first_cells)
+        collected_cont: List[List[str]] = []
+        idx_c = start + 1
+        n_c = len(lines)
+        while idx_c < n_c:
+            cells = _split_pipe_cells(lines[idx_c])
+            if cells is None:
+                break
+            if _is_md_separator(cells):
+                idx_c += 1
+                continue
+            if abs(len(cells) - sep_cols) > 1:
+                break
+            collected_cont.append(cells)
+            idx_c += 1
+        if not collected_cont:
+            return None
+        return _normalize_table(collected_cont, has_sep_after_first=False, force_no_header=True), idx_c
 
     collected: List[List[str]] = [first_cells]
     has_sep = False
@@ -289,7 +317,10 @@ def format_table_to_markdown(headers: List[str], rows: List[List[str]], has_head
         all_r.append([_esc(c) for c in headers])
         all_r.append(["---"] * n_c)
     else:
-        n_c = max((len(r) for r in rows), default=0)
+        n_c = max((len(r) for r in rows), default=(len(headers) if headers else 0))
+        if n_c > 0 and rows:
+            # Baris pemisah pembuka menandakan tabel lanjutan tanpa header (aman meski hanya sisa 1 baris)
+            all_r.append(["---"] * n_c)
 
     for r in rows:
         padded = list(r) + [""] * max(0, n_c - len(r))

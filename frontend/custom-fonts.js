@@ -47,6 +47,7 @@
     stepUpload: document.getElementById("cf-step-upload"),
     stepProcessing: document.getElementById("cf-step-processing"),
     stepReview: document.getElementById("cf-step-review"),
+    stepVariants: document.getElementById("cf-step-variants"),
     stepDone: document.getElementById("cf-step-done"),
 
     fontNameInput: document.getElementById("cf-font-name"),
@@ -91,10 +92,34 @@
 
     btnCancel: document.getElementById("cf-btn-cancel"),
     btnReupload: document.getElementById("cf-btn-reupload"),
+    btnBackReview: document.getElementById("cf-btn-back-review"),
     btnBackLibrary: document.getElementById("cf-btn-back-library"),
     btnAnalyze: document.getElementById("cf-btn-analyze"),
-    btnGenerate: document.getElementById("cf-btn-generate"),
+    btnNextVariants: document.getElementById("cf-btn-next-variants"),
+    btnVariantsBuild: document.getElementById("cf-btn-variants-build"),
     btnUseEditor: document.getElementById("cf-btn-use-editor"),
+
+    varTotalBadge: document.getElementById("cf-var-total-badge"),
+    varTabs: document.getElementById("cf-var-tabs"),
+    varPillLower: document.getElementById("cf-var-pill-lower"),
+    varPillUpper: document.getElementById("cf-var-pill-upper"),
+    varPhotoInput: document.getElementById("cf-var-photo-input"),
+    varUploadWrap: document.getElementById("cf-var-upload-wrap"),
+    varDropzone: document.getElementById("cf-var-dropzone"),
+    varDropTitle: document.getElementById("cf-var-drop-title"),
+    varDropSub: document.getElementById("cf-var-drop-sub"),
+    varLoading: document.getElementById("cf-var-loading"),
+    varReviewWrap: document.getElementById("cf-var-review-wrap"),
+    varStatDetected: document.getElementById("cf-var-stat-detected"),
+    varStatMapped: document.getElementById("cf-var-stat-mapped"),
+    varStatusPill: document.getElementById("cf-var-status-pill"),
+    varBtnReplace: document.getElementById("cf-var-btn-replace"),
+    varBtnClear: document.getElementById("cf-var-btn-clear"),
+    varErrors: document.getElementById("cf-var-errors"),
+    varContactImg: document.getElementById("cf-var-contact-img"),
+    varMergeGroup: document.getElementById("cf-var-merge-group"),
+    varCaseHint: document.getElementById("cf-var-case-hint"),
+    varReviewGrid: document.getElementById("cf-var-review-grid"),
   };
 
   const cfState = {
@@ -106,6 +131,9 @@
     activeJobId: null,
     isMutating: false,
     reviewData: null,
+    varTab: "lower",
+    varBusy: false,
+    variants: { lower: null, upper: null },
     builtFont: null,
     filterIssuesOnly: false,
     pollTimer: null,
@@ -241,7 +269,8 @@
       const metaRow = document.createElement("span");
       metaRow.className = "custom-font-card-meta";
       const dt = formatShortDate(s.created_at);
-      metaRow.textContent = `${s.glyph_count || 0} huruf${dt ? " · " + dt : ""}`;
+      const varPart = Number(s.variant_count || 0) > 0 ? ` · +${s.variant_count} variasi` : "";
+      metaRow.textContent = `${s.glyph_count || 0} huruf${varPart}${dt ? " · " + dt : ""}`;
 
       selectBtn.appendChild(nameRow);
       selectBtn.appendChild(sampleRow);
@@ -432,6 +461,7 @@
       upload: cfEls.stepUpload,
       processing: cfEls.stepProcessing,
       review: cfEls.stepReview,
+      variants: cfEls.stepVariants,
       done: cfEls.stepDone,
     };
     Object.entries(panels).forEach(([k, el]) => {
@@ -439,8 +469,8 @@
     });
 
     if (cfEls.stepper) {
-      const indStep = nextStep === "processing" ? (cfState.reviewData ? "review" : "upload") : nextStep;
-      const order = ["upload", "review", "done"];
+      const indStep = nextStep === "processing" ? (cfState.reviewData ? "variants" : "upload") : nextStep;
+      const order = ["upload", "review", "variants", "done"];
       const curIdx = order.indexOf(indStep);
       cfEls.stepper.querySelectorAll("[data-cf-step-ind]").forEach((pill) => {
         const idx = order.indexOf(pill.dataset.cfStepInd);
@@ -450,11 +480,13 @@
     }
 
     // Footer buttons per step
-    if (cfEls.btnCancel) cfEls.btnCancel.classList.toggle("hidden", nextStep === "done");
+    if (cfEls.btnCancel) cfEls.btnCancel.classList.toggle("hidden", nextStep === "done" || nextStep === "variants");
     if (cfEls.btnReupload) cfEls.btnReupload.classList.toggle("hidden", nextStep !== "review");
+    if (cfEls.btnBackReview) cfEls.btnBackReview.classList.toggle("hidden", nextStep !== "variants");
     if (cfEls.btnBackLibrary) cfEls.btnBackLibrary.classList.toggle("hidden", nextStep !== "done");
     if (cfEls.btnAnalyze) cfEls.btnAnalyze.classList.toggle("hidden", nextStep !== "upload");
-    if (cfEls.btnGenerate) cfEls.btnGenerate.classList.toggle("hidden", nextStep !== "review");
+    if (cfEls.btnNextVariants) cfEls.btnNextVariants.classList.toggle("hidden", nextStep !== "review");
+    if (cfEls.btnVariantsBuild) cfEls.btnVariantsBuild.classList.toggle("hidden", nextStep !== "variants");
     if (cfEls.btnUseEditor) cfEls.btnUseEditor.classList.toggle("hidden", nextStep !== "done");
   }
 
@@ -464,6 +496,10 @@
     setActiveJobId(null);
     cfState.isMutating = false;
     cfState.reviewData = null;
+    cfState.varTab = "lower";
+    cfState.varBusy = false;
+    cfState.variants = { lower: null, upper: null };
+    clearDirtyVariantLabels();
     cfState.builtFont = null;
     cfState.filterIssuesOnly = false;
     if (cfEls.btnFilterIssues) {
@@ -547,7 +583,12 @@
             return;
           }
           if (jData.status === "review_required") {
+            const wasVariants = cfState.step === "variants" && cfState.jobId === resumeId;
             cfState.jobId = resumeId;
+            if (wasVariants && cfState.reviewData && cfState.reviewData.job_id === resumeId) {
+              await openVariantsStep();
+              return;
+            }
             if (cfState.reviewData && cfState.reviewData.job_id === resumeId && cfEls.reviewGrid && cfEls.reviewGrid.children.length > 0) {
               setStep("review");
               return;
@@ -719,8 +760,8 @@
       cfEls.reviewStatusPill.textContent = data.can_build ? "Siap Dibuat" : "Perlu Koreksi";
       cfEls.reviewStatusPill.classList.toggle("is-ready", Boolean(data.can_build));
     }
-    if (cfEls.btnGenerate) {
-      cfEls.btnGenerate.disabled = !data.can_build;
+    if (cfEls.btnNextVariants) {
+      cfEls.btnNextVariants.disabled = !data.can_build;
     }
 
     if (cfEls.reviewErrors) {
@@ -970,8 +1011,13 @@
   }
 
   async function submitBuildJob() {
-    if (!cfState.jobId || cfState.step === "processing" || cfState.isMutating) return;
+    if (!cfState.jobId || cfState.step === "processing") return;
+    if (cfState.step === "variants") {
+      await flushPendingVariantSaves();
+    }
+    if (cfState.isMutating) return;
     showBannerError("");
+    const prevStep = cfState.step === "variants" ? "variants" : "review";
     const fontName = (cfEls.fontNameInput ? cfEls.fontNameInput.value : "").trim() || "Tulisan Tanganku";
     setStep("processing");
     setProcessingStage("build", "Membuat file font pribadi", "Menyusun kurva vektor menjadi TTF, WOFF, dan WOFF2...");
@@ -984,14 +1030,14 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setStep("review");
+        setStep(prevStep);
         showBannerError(data.detail || "Gagal memulai proses pembuatan font.");
         return;
       }
       setActiveJobId(cfState.jobId);
       startJobPolling(cfState.jobId);
     } catch {
-      setStep("review");
+      setStep(prevStep);
       showBannerError("Gagal terhubung ke server lokal saat membuat font.");
     }
   }
@@ -1012,7 +1058,9 @@
 
     if (cfEls.doneName) cfEls.doneName.textContent = fontObj.name;
     if (cfEls.doneMeta) {
-      cfEls.doneMeta.textContent = `${fontObj.glyph_count || 0} huruf berhasil dibuat · Format TTF, WOFF, WOFF2`;
+      const vCnt = Number(fontObj.variant_count || 0);
+      const vTxt = vCnt > 0 ? ` + ${vCnt} variasi` : "";
+      cfEls.doneMeta.textContent = `${fontObj.glyph_count || 0} huruf${vTxt} berhasil dibuat · Format TTF, WOFF, WOFF2`;
     }
     if (cfEls.linkDlTtf) cfEls.linkDlTtf.href = fontObj.ttf_url;
     if (cfEls.linkDlWoff) cfEls.linkDlWoff.href = fontObj.woff_url;
@@ -1057,6 +1105,768 @@
     }
   }
 
+  // ── Optional Step 3: Variasi Huruf (Lowercase a-z & Uppercase A-Z) ───────
+
+  function validateVariantCharClient(rawVal, caseType) {
+    const ch = String(rawVal || "").trim();
+    if (!ch) return { ok: true, msg: "", fix: "" };
+    if (ch.length !== 1 || /\s/.test(ch)) {
+      return { ok: false, msg: "Ketik tepat 1 huruf saja.", fix: "" };
+    }
+    if (caseType === "lower") {
+      if (ch >= "a" && ch <= "z") return { ok: true, msg: "", fix: "" };
+      if (ch >= "A" && ch <= "Z") {
+        return {
+          ok: false,
+          msg: `Khusus huruf kecil (a\u2011z), bukan '${ch}'`,
+          fix: ch.toLowerCase(),
+        };
+      }
+      return { ok: false, msg: "Ketik 1 huruf kecil (a\u2011z).", fix: "" };
+    }
+    if (ch >= "A" && ch <= "Z") return { ok: true, msg: "", fix: "" };
+    if (ch >= "a" && ch <= "z") {
+      return {
+        ok: false,
+        msg: `Khusus huruf kapital (A\u2011Z), bukan '${ch}'`,
+        fix: ch.toUpperCase(),
+      };
+    }
+    return { ok: false, msg: "Ketik 1 huruf kapital (A\u2011Z).", fix: "" };
+  }
+
+  async function openVariantsStep() {
+    if (!cfState.jobId || !cfState.reviewData || !cfState.reviewData.can_build) return;
+    setStep("variants");
+    await Promise.all([loadVariantSlot("lower"), loadVariantSlot("upper")]);
+    renderVariantStepUI();
+  }
+
+  async function loadVariantSlot(caseType) {
+    if (!cfState.jobId) return;
+    try {
+      const res = await fetch(`/api/custom-fonts/jobs/${encodeURIComponent(cfState.jobId)}/variants/${caseType}`);
+      if (res.ok) {
+        cfState.variants[caseType] = await res.json();
+      }
+    } catch {
+      /* ignore transient */
+    }
+  }
+
+  function updateVariantSummaryButtons() {
+    const lo = cfState.variants.lower;
+    const up = cfState.variants.upper;
+    const loCount = lo && lo.uploaded ? Number(lo.active_count || 0) : 0;
+    const upCount = up && up.uploaded ? Number(up.active_count || 0) : 0;
+    const totalMapped = loCount + upCount;
+
+    const loInvalid = Boolean(lo && lo.uploaded && !lo.is_valid);
+    const upInvalid = Boolean(up && up.uploaded && !up.is_valid);
+    const anyInvalid = loInvalid || upInvalid;
+
+    if (cfEls.varTotalBadge) {
+      cfEls.varTotalBadge.textContent = `${totalMapped} variasi`;
+    }
+    if (cfEls.varPillLower) {
+      cfEls.varPillLower.classList.toggle("has-error", loInvalid);
+      cfEls.varPillLower.textContent = loInvalid
+        ? "Perlu Cek"
+        : loCount > 0
+          ? `+${loCount} huruf`
+          : lo && lo.uploaded
+            ? "0 diisi"
+            : "Opsional";
+    }
+    if (cfEls.varPillUpper) {
+      cfEls.varPillUpper.classList.toggle("has-error", upInvalid);
+      cfEls.varPillUpper.textContent = upInvalid
+        ? "Perlu Cek"
+        : upCount > 0
+          ? `+${upCount} huruf`
+          : up && up.uploaded
+            ? "0 diisi"
+            : "Opsional";
+    }
+    if (cfEls.btnVariantsBuild) {
+      cfEls.btnVariantsBuild.disabled = Boolean(cfState.varBusy || anyInvalid);
+      cfEls.btnVariantsBuild.textContent = anyInvalid
+        ? "Perbaiki Variasi Dulu"
+        : totalMapped > 0
+          ? `Buat Font (+${totalMapped} Variasi)`
+          : "Lewati & Buat Font";
+    }
+  }
+
+  function renderVariantStepUI() {
+    const ctype = cfState.varTab;
+    const data = cfState.variants[ctype];
+    const isLower = ctype === "lower";
+
+    if (cfEls.varTabs) {
+      cfEls.varTabs.querySelectorAll(".cf-var-tab-btn").forEach((btn) => {
+        const active = btn.dataset.varTab === ctype;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+      });
+    }
+    if (cfEls.varDropTitle) {
+      cfEls.varDropTitle.textContent = isLower
+        ? "Pilih atau seret foto variasi huruf kecil (JPG / PNG)"
+        : "Pilih atau seret foto variasi huruf kapital (JPG / PNG)";
+    }
+    if (cfEls.varDropSub) {
+      cfEls.varDropSub.textContent = isLower
+        ? "Cukup tulis huruf kecil (a–z) yang ingin divariasikan saja di kertas putih (boleh mulai dari 1 huruf)"
+        : "Cukup tulis huruf kapital (A–Z) yang ingin divariasikan saja di kertas putih (boleh mulai dari 1 huruf)";
+    }
+    if (cfEls.varCaseHint) {
+      cfEls.varCaseHint.textContent = isLower
+        ? "Ketik huruf kecil (a–z) · Panah / Home / End / Enter untuk geser kotak."
+        : "Ketik huruf kapital (A–Z) · Panah / Home / End / Enter untuk geser kotak.";
+    }
+
+    updateVariantSummaryButtons();
+
+    if (cfState.varBusy) {
+      if (cfEls.varUploadWrap) cfEls.varUploadWrap.classList.add("hidden");
+      if (cfEls.varReviewWrap) cfEls.varReviewWrap.classList.add("hidden");
+      if (cfEls.varLoading) cfEls.varLoading.classList.remove("hidden");
+      return;
+    }
+    if (cfEls.varLoading) cfEls.varLoading.classList.add("hidden");
+
+    const uploaded = Boolean(data && data.uploaded);
+    if (cfEls.varUploadWrap) cfEls.varUploadWrap.classList.toggle("hidden", uploaded);
+    if (cfEls.varReviewWrap) cfEls.varReviewWrap.classList.toggle("hidden", !uploaded);
+    if (!uploaded) return;
+
+    updateVariantSlotHeaderDOM(ctype);
+
+    if (!cfEls.varReviewGrid) return;
+    cfEls.varReviewGrid.innerHTML = "";
+    const blobs = data.blobs || [];
+    blobs.forEach((b, idx) => {
+      const hints = b.hints || [];
+
+      const card = document.createElement("div");
+      card.className = "cf-blob-card";
+      card.dataset.varBlobId = String(b.id);
+      if (b.ignored) card.classList.add("is-ignored");
+
+      const top = document.createElement("div");
+      top.className = "cf-blob-top";
+      const idSpan = document.createElement("span");
+      idSpan.className = "cf-blob-id";
+      idSpan.textContent = `#${b.id}`;
+      top.appendChild(idSpan);
+      if (hints.includes("tiny_mark")) {
+        const badge = document.createElement("span");
+        badge.className = "cf-blob-hint";
+        badge.textContent = "Tanda kecil";
+        top.appendChild(badge);
+      }
+
+      const imgWrap = document.createElement("div");
+      imgWrap.className = "cf-blob-img-wrap";
+      const img = document.createElement("img");
+      img.className = "cf-blob-img";
+      img.src = b.crop_url;
+      img.alt = `Potongan variasi nomor ${b.id}`;
+      img.decoding = "sync";
+      imgWrap.appendChild(img);
+
+      const inputRow = document.createElement("div");
+      inputRow.className = "cf-blob-input-row";
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.className = "cf-char-input cf-var-char-input";
+      inp.value = b.ignored ? "" : b.label || "";
+      inp.disabled = Boolean(b.ignored);
+      inp.maxLength = 2;
+      inp.placeholder = b.ignored ? "Diabaikan" : isLower ? "a–z" : "A–Z";
+      inp.setAttribute("aria-label", `Huruf variasi nomor ${b.id}`);
+      inp.addEventListener("focus", () => {
+        if (inp.value) inp.select();
+      });
+      inp.addEventListener("input", () => {
+        // Jika kotak sudah terisi 1 huruf lalu user ketik huruf baru tanpa blok, langsung ganti ke huruf terbaru
+        let raw = String(inp.value || "").replace(/\s+/g, "");
+        if (raw.length > 1) {
+          raw = raw.slice(-1);
+          inp.value = raw;
+        }
+        applyVariantLabelLive(ctype, b.id, card, inp, raw, false);
+      });
+      inp.addEventListener("change", () => {
+        const raw = String(inp.value || "").trim().slice(-1);
+        if (inp.value !== raw) inp.value = raw;
+        applyVariantLabelLive(ctype, b.id, card, inp, raw, true);
+      });
+      inp.addEventListener("keydown", (ev) => {
+        const key = ev.key;
+        let navDir = null;
+        if (key === "ArrowRight" || key === "End" || key === "Enter") {
+          navDir = "next";
+        } else if (key === "ArrowLeft" || key === "Home") {
+          navDir = "prev";
+        } else if (key === "ArrowDown" || key === "PageDown") {
+          navDir = "down";
+        } else if (key === "ArrowUp" || key === "PageUp") {
+          navDir = "up";
+        }
+        if (navDir) {
+          ev.preventDefault();
+          const raw = String(inp.value || "").trim().slice(-1);
+          applyVariantLabelLive(ctype, b.id, card, inp, raw, true);
+          navigateVariantGridInput(inp, navDir);
+        }
+      });
+      inputRow.appendChild(inp);
+
+      const btnRow = document.createElement("div");
+      btnRow.className = "cf-blob-actions";
+
+      const ignBtn = document.createElement("button");
+      ignBtn.type = "button";
+      ignBtn.className = "cf-blob-btn" + (b.ignored ? " is-active" : "");
+      ignBtn.textContent = b.ignored ? "Aktifkan" : "Abaikan";
+      ignBtn.addEventListener("click", async () => {
+        await flushPendingVariantSaves();
+        sendVariantLabelsUpdate(ctype, [{ blob_id: b.id, label: "", ignored: !b.ignored }]);
+      });
+      btnRow.appendChild(ignBtn);
+
+      if (idx > 0 && !b.ignored && blobs[idx - 1] && !blobs[idx - 1].ignored) {
+        const mergeBtn = document.createElement("button");
+        mergeBtn.type = "button";
+        mergeBtn.className = "cf-blob-btn cf-blob-btn--merge";
+        mergeBtn.textContent = "Gabung ←";
+        mergeBtn.title = `Gabungkan potongan #${b.id} ke potongan #${blobs[idx - 1].id}`;
+        mergeBtn.addEventListener("click", async () => {
+          await flushPendingVariantSaves();
+          sendVariantMerge(ctype, blobs[idx - 1].id, b.id);
+        });
+        btnRow.appendChild(mergeBtn);
+      }
+
+      card.appendChild(top);
+      card.appendChild(imgWrap);
+      card.appendChild(inputRow);
+      card.appendChild(btnRow);
+      updateVariantCardStateInPlace(card, b, inp, ctype);
+      cfEls.varReviewGrid.appendChild(card);
+    });
+  }
+
+  function recomputeVariantSlotClient(caseType) {
+    const data = cfState.variants[caseType];
+    if (!data || !data.uploaded) return;
+    const blobs = data.blobs || [];
+    const wrongCase = [];
+    const invalidIds = [];
+    const unlabeledIds = [];
+    let activeCount = 0;
+
+    blobs.forEach((b) => {
+      if (b.ignored) {
+        b.case_error = "";
+        b.case_fix = "";
+        return;
+      }
+      const ch = String(b.label || "").trim();
+      if (!ch) {
+        b.case_error = "";
+        b.case_fix = "";
+        unlabeledIds.push(b.id);
+        return;
+      }
+      const check = validateVariantCharClient(ch, caseType);
+      if (!check.ok) {
+        b.case_error = check.msg;
+        b.case_fix = check.fix;
+        if (check.fix) {
+          wrongCase.push({ blob_id: b.id, char: ch, fix: check.fix });
+        } else {
+          invalidIds.push(b.id);
+        }
+        return;
+      }
+      b.case_error = "";
+      b.case_fix = "";
+      activeCount += 1;
+    });
+
+    const errs = [];
+    if (wrongCase.length > 0) {
+      const first = wrongCase[0];
+      const kindLbl = caseType === "lower" ? "huruf kecil (a–z)" : "huruf kapital (A–Z)";
+      errs.push(
+        `Ada ${wrongCase.length} huruf salah kapitalisasi (misal #${first.blob_id}: '${first.char}' seharusnya '${first.fix}'). Bagian ini khusus ${kindLbl}.`
+      );
+    }
+    if (invalidIds.length > 0) {
+      const kindShort = caseType === "lower" ? "a–z" : "A–Z";
+      errs.push(`Label harus tepat 1 huruf ${kindShort} (periksa kotak #${invalidIds.slice(0, 5).join(", #")}).`);
+    }
+    if (unlabeledIds.length > 0) {
+      errs.push(
+        `Ada ${unlabeledIds.length} potongan variasi yang belum diketik hurufnya. Ketik hurufnya atau klik 'Abaikan' jika bukan huruf.`
+      );
+    }
+
+    data.active_count = activeCount;
+    data.is_valid = wrongCase.length === 0 && invalidIds.length === 0 && unlabeledIds.length === 0;
+    data.validation_errors = errs;
+  }
+
+  function updateVariantSlotHeaderDOM(caseType) {
+    const data = cfState.variants[caseType];
+    updateVariantSummaryButtons();
+    if (!data || !data.uploaded || cfState.varTab !== caseType) return;
+
+    if (cfEls.varStatDetected) cfEls.varStatDetected.textContent = String(data.detected_count || 0);
+    if (cfEls.varStatMapped) cfEls.varStatMapped.textContent = String(data.active_count || 0);
+    if (cfEls.varStatusPill) {
+      cfEls.varStatusPill.textContent = data.is_valid ? "Siap" : "Perlu Cek";
+      cfEls.varStatusPill.classList.toggle("is-ready", Boolean(data.is_valid));
+    }
+    if (cfEls.varContactImg && data.contact_sheet_url) {
+      if (cfEls.varContactImg.getAttribute("src") !== data.contact_sheet_url) {
+        cfEls.varContactImg.src = data.contact_sheet_url;
+      }
+    }
+    if (cfEls.varMergeGroup) {
+      const lvl = data.merge_level || "normal";
+      cfEls.varMergeGroup.querySelectorAll(".pill[data-var-merge]").forEach((p) => {
+        p.classList.toggle("active", p.dataset.varMerge === lvl);
+      });
+    }
+    if (cfEls.varErrors) {
+      const errs = data.validation_errors || [];
+      if (errs.length > 0) {
+        cfEls.varErrors.innerHTML = "";
+        errs.forEach((msg) => {
+          const p = document.createElement("p");
+          p.textContent = msg;
+          cfEls.varErrors.appendChild(p);
+        });
+        cfEls.varErrors.classList.remove("hidden");
+      } else {
+        cfEls.varErrors.innerHTML = "";
+        cfEls.varErrors.classList.add("hidden");
+      }
+    }
+  }
+
+  function updateVariantCardStateInPlace(card, blob, inp, caseType) {
+    if (!card || !blob) return;
+    const check = blob.ignored ? { ok: true, msg: "", fix: "" } : validateVariantCharClient(blob.label, caseType);
+    const isEmptyActive = !blob.ignored && !String(blob.label || "").trim();
+    const hasCaseErr = !blob.ignored && (!check.ok || Boolean(blob.case_error));
+    const hints = blob.hints || [];
+
+    card.classList.toggle("is-ignored", Boolean(blob.ignored));
+    card.classList.toggle("is-error", Boolean(hasCaseErr || isEmptyActive));
+    card.classList.toggle("is-warn", !hasCaseErr && !isEmptyActive && hints.length > 0);
+
+    const existingErr = card.querySelector(".cf-case-err-box");
+    if (!hasCaseErr) {
+      if (existingErr) existingErr.remove();
+      return;
+    }
+
+    const errMsgText = check.msg || blob.case_error || "Format huruf tidak sesuai.";
+    const fixChar = check.fix || blob.case_fix || "";
+    const errKey = `${errMsgText}|${fixChar}`;
+    if (existingErr && existingErr.dataset.errKey === errKey) {
+      return;
+    }
+    if (existingErr) existingErr.remove();
+
+    const errBox = document.createElement("div");
+    errBox.className = "cf-case-err-box";
+    errBox.dataset.errKey = errKey;
+    const errSpan = document.createElement("span");
+    errSpan.textContent = errMsgText;
+    errBox.appendChild(errSpan);
+    if (fixChar) {
+      const fixBtn = document.createElement("button");
+      fixBtn.type = "button";
+      fixBtn.className = "cf-case-fix-btn";
+      fixBtn.textContent = `Ubah ke '${fixChar}'`;
+      fixBtn.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+      });
+      fixBtn.addEventListener("click", () => {
+        if (inp) inp.value = fixChar;
+        applyVariantLabelLive(caseType, blob.id, card, inp, fixChar, true);
+        if (inp) {
+          inp.focus();
+          inp.select();
+        }
+      });
+      errBox.appendChild(fixBtn);
+    }
+    const btnRow = card.querySelector(".cf-blob-actions");
+    if (btnRow) {
+      card.insertBefore(errBox, btnRow);
+    } else {
+      card.appendChild(errBox);
+    }
+  }
+
+  function navigateVariantGridInput(currentInp, direction) {
+    if (!cfEls.varReviewGrid || !currentInp) return;
+    const inputs = Array.from(cfEls.varReviewGrid.querySelectorAll(".cf-var-char-input:not(:disabled)"));
+    const curPos = inputs.indexOf(currentInp);
+    if (curPos < 0 || inputs.length <= 1) return;
+
+    let target = null;
+    if (direction === "next") {
+      if (curPos + 1 < inputs.length) target = inputs[curPos + 1];
+    } else if (direction === "prev") {
+      if (curPos - 1 >= 0) target = inputs[curPos - 1];
+    } else if (direction === "up" || direction === "down") {
+      // Kelompokkan kartu menjadi baris visual berdasarkan posisi Y aktual di grid CSS
+      const rows = [];
+      inputs.forEach((el) => {
+        const cardEl = el.closest(".cf-blob-card") || el;
+        const rect = cardEl.getBoundingClientRect();
+        const cx = rect.left + rect.width * 0.5;
+        let row = rows.find((r) => Math.abs(r.top - rect.top) <= 14);
+        if (!row) {
+          row = { top: rect.top, items: [] };
+          rows.push(row);
+        }
+        row.items.push({ el, cx });
+      });
+      rows.sort((a, b) => a.top - b.top);
+      let curRowIdx = -1;
+      let curCx = 0;
+      for (let r = 0; r < rows.length; r += 1) {
+        const hit = rows[r].items.find((it) => it.el === currentInp);
+        if (hit) {
+          curRowIdx = r;
+          curCx = hit.cx;
+          break;
+        }
+      }
+      const nextRowIdx = direction === "down" ? curRowIdx + 1 : curRowIdx - 1;
+      if (curRowIdx >= 0 && nextRowIdx >= 0 && nextRowIdx < rows.length) {
+        let best = rows[nextRowIdx].items[0];
+        let bestDist = Math.abs(best.cx - curCx);
+        rows[nextRowIdx].items.forEach((it) => {
+          const d = Math.abs(it.cx - curCx);
+          if (d < bestDist) {
+            bestDist = d;
+            best = it;
+          }
+        });
+        target = best.el;
+      }
+    }
+
+    if (target) {
+      target.focus();
+      if (target.value) target.select();
+      const targetCard = target.closest(".cf-blob-card");
+      if (targetCard && typeof targetCard.scrollIntoView === "function") {
+        targetCard.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+    }
+  }
+
+  const _dirtyVariantLabels = { lower: new Map(), upper: new Map() };
+  let _variantAutoSaveTimer = null;
+  let _variantSavePromise = null;
+
+  function clearDirtyVariantLabels(caseType = null) {
+    if (_variantAutoSaveTimer) {
+      clearTimeout(_variantAutoSaveTimer);
+      _variantAutoSaveTimer = null;
+    }
+    if (caseType && _dirtyVariantLabels[caseType]) {
+      _dirtyVariantLabels[caseType].clear();
+    } else {
+      _dirtyVariantLabels.lower.clear();
+      _dirtyVariantLabels.upper.clear();
+    }
+  }
+
+  function findLiveVariantBlob(caseType, blobId) {
+    const slot = cfState.variants[caseType];
+    if (!slot || !Array.isArray(slot.blobs)) return null;
+    return slot.blobs.find((x) => Number(x.id) === Number(blobId)) || null;
+  }
+
+  function applyVariantLabelLive(caseType, blobId, card, inp, newLabel, immediateSave = false) {
+    const blob = findLiveVariantBlob(caseType, blobId);
+    if (!blob) return;
+    const clean = String(newLabel || "").trim();
+    const prev = String(blob.label || "");
+    blob.label = clean;
+    blob.ignored = false;
+
+    recomputeVariantSlotClient(caseType);
+    updateVariantCardStateInPlace(card, blob, inp, caseType);
+    updateVariantSlotHeaderDOM(caseType);
+
+    if (clean !== prev || _dirtyVariantLabels[caseType].has(blob.id)) {
+      _dirtyVariantLabels[caseType].set(blob.id, {
+        blob_id: blob.id,
+        label: clean,
+        ignored: false,
+      });
+    }
+
+    if (_variantAutoSaveTimer) {
+      clearTimeout(_variantAutoSaveTimer);
+      _variantAutoSaveTimer = null;
+    }
+    if (immediateSave) {
+      flushPendingVariantSaves();
+    } else if (_dirtyVariantLabels[caseType].size > 0) {
+      _variantAutoSaveTimer = setTimeout(() => {
+        _variantAutoSaveTimer = null;
+        flushPendingVariantSaves();
+      }, 160);
+    }
+  }
+
+  async function flushPendingVariantSaves() {
+    if (_variantAutoSaveTimer) {
+      clearTimeout(_variantAutoSaveTimer);
+      _variantAutoSaveTimer = null;
+    }
+    if (_variantSavePromise) {
+      await _variantSavePromise;
+    }
+    if (!cfState.jobId) return;
+
+    const runFlush = (async () => {
+      for (const ctype of ["lower", "upper"]) {
+        while (_dirtyVariantLabels[ctype].size > 0 && cfState.jobId) {
+          const items = Array.from(_dirtyVariantLabels[ctype].values());
+          _dirtyVariantLabels[ctype].clear();
+          try {
+            const res = await fetch(
+              `/api/custom-fonts/jobs/${encodeURIComponent(cfState.jobId)}/variants/${ctype}/labels`,
+              {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ items }),
+              }
+            );
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              showBannerError(data.detail || "Gagal menyimpan huruf variasi.");
+              return;
+            }
+            // Merge status server tanpa menimpa ketikan lokal yang lebih baru
+            const curSlot = cfState.variants[ctype];
+            if (curSlot && Array.isArray(curSlot.blobs) && Array.isArray(data.blobs)) {
+              const srvById = new Map(data.blobs.map((sb) => [Number(sb.id), sb]));
+              curSlot.blobs.forEach((lb) => {
+                if (_dirtyVariantLabels[ctype].has(lb.id)) return;
+                const sb = srvById.get(Number(lb.id));
+                if (!sb) return;
+                lb.label = sb.label;
+                lb.ignored = sb.ignored;
+                lb.case_error = sb.case_error;
+                lb.case_fix = sb.case_fix;
+              });
+              recomputeVariantSlotClient(ctype);
+              updateVariantSlotHeaderDOM(ctype);
+            } else if (_dirtyVariantLabels[ctype].size === 0) {
+              cfState.variants[ctype] = data;
+              updateVariantSlotHeaderDOM(ctype);
+            }
+          } catch {
+            showBannerError("Gagal terhubung ke server saat menyimpan huruf variasi.");
+            return;
+          }
+        }
+      }
+    })();
+
+    _variantSavePromise = runFlush;
+    try {
+      await runFlush;
+    } finally {
+      if (_variantSavePromise === runFlush) {
+        _variantSavePromise = null;
+      }
+    }
+  }
+
+  async function uploadVariantFile(file) {
+    if (!file || !cfState.jobId || cfState.varBusy) return;
+    showBannerError("");
+    const ctype = cfState.varTab;
+    const lower = (file.name || "").toLowerCase();
+    const okType =
+      file.type === "image/jpeg" ||
+      file.type === "image/png" ||
+      lower.endsWith(".jpg") ||
+      lower.endsWith(".jpeg") ||
+      lower.endsWith(".png");
+    if (!okType) {
+      showBannerError("Gunakan file JPG atau PNG untuk foto variasi.");
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      showBannerError("Ukuran foto variasi terlalu besar (maksimal 15 MB).");
+      return;
+    }
+
+    cfState.varBusy = true;
+    renderVariantStepUI();
+    try {
+      const fd = new FormData();
+      fd.append("photo", file);
+      const res = await fetch(`/api/custom-fonts/jobs/${encodeURIComponent(cfState.jobId)}/variants/${ctype}`, {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showBannerError(data.detail || "Gagal menganalisis foto variasi huruf.");
+        return;
+      }
+      cfState.variants[ctype] = data;
+      clearDirtyVariantLabels(ctype);
+    } catch {
+      showBannerError("Gagal terhubung ke server lokal saat mengunggah foto variasi.");
+    } finally {
+      cfState.varBusy = false;
+      if (cfEls.varPhotoInput) cfEls.varPhotoInput.value = "";
+      renderVariantStepUI();
+      if (cfEls.varReviewGrid && cfState.varTab === ctype) {
+        const firstInp = cfEls.varReviewGrid.querySelector(".cf-var-char-input:not(:disabled)");
+        if (firstInp) firstInp.focus();
+      }
+    }
+  }
+
+  let _pendingVariantUpdates = null;
+
+  async function sendVariantLabelsUpdate(caseType, items, focusBlobId = null) {
+    if (!cfState.jobId) return;
+    if (cfState.isMutating) {
+      if (!_pendingVariantUpdates || _pendingVariantUpdates.caseType !== caseType) {
+        _pendingVariantUpdates = { caseType, items: [...items], focusBlobId };
+      } else {
+        const byId = new Map(_pendingVariantUpdates.items.map((it) => [it.blob_id, it]));
+        items.forEach((it) => byId.set(it.blob_id, it));
+        _pendingVariantUpdates.items = Array.from(byId.values());
+        if (focusBlobId !== null) _pendingVariantUpdates.focusBlobId = focusBlobId;
+      }
+      return;
+    }
+    cfState.isMutating = true;
+    showBannerError("");
+    try {
+      const res = await fetch(`/api/custom-fonts/jobs/${encodeURIComponent(cfState.jobId)}/variants/${caseType}/labels`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showBannerError(data.detail || "Gagal menyimpan huruf variasi.");
+        return;
+      }
+      cfState.variants[caseType] = data;
+      renderVariantStepUI();
+      if (focusBlobId !== null && cfEls.varReviewGrid && cfState.varTab === caseType) {
+        const nextCard = cfEls.varReviewGrid.querySelector(`.cf-blob-card[data-var-blob-id="${focusBlobId}"] .cf-var-char-input:not(:disabled)`);
+        if (nextCard) {
+          nextCard.focus();
+          nextCard.select();
+        }
+      }
+    } catch {
+      showBannerError("Gagal terhubung ke server saat menyimpan huruf variasi.");
+    } finally {
+      cfState.isMutating = false;
+      if (_pendingVariantUpdates) {
+        const queued = _pendingVariantUpdates;
+        _pendingVariantUpdates = null;
+        sendVariantLabelsUpdate(queued.caseType, queued.items, queued.focusBlobId);
+      }
+    }
+  }
+
+  async function sendVariantMerge(caseType, targetBlobId, sourceBlobId) {
+    if (!cfState.jobId || cfState.isMutating) return;
+    cfState.isMutating = true;
+    showBannerError("");
+    try {
+      const res = await fetch(`/api/custom-fonts/jobs/${encodeURIComponent(cfState.jobId)}/variants/${caseType}/merge`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target_blob_id: targetBlobId, source_blob_id: sourceBlobId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showBannerError(data.detail || "Gagal menggabungkan potongan variasi.");
+        return;
+      }
+      cfState.variants[caseType] = data;
+      renderVariantStepUI();
+    } catch {
+      showBannerError("Gagal terhubung ke server saat menggabungkan potongan variasi.");
+    } finally {
+      cfState.isMutating = false;
+    }
+  }
+
+  async function sendVariantRemerge(caseType, mergeLevel) {
+    if (!cfState.jobId || cfState.isMutating) return;
+    cfState.isMutating = true;
+    showBannerError("");
+    try {
+      const res = await fetch(`/api/custom-fonts/jobs/${encodeURIComponent(cfState.jobId)}/variants/${caseType}/remerge`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ merge_level: mergeLevel }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showBannerError(data.detail || "Gagal mengatur toleransi coretan putus variasi.");
+        return;
+      }
+      cfState.variants[caseType] = data;
+      renderVariantStepUI();
+    } catch {
+      showBannerError("Gagal terhubung ke server saat mengatur toleransi variasi.");
+    } finally {
+      cfState.isMutating = false;
+    }
+  }
+
+  async function clearVariantSlot(caseType) {
+    if (!cfState.jobId || cfState.isMutating) return;
+    clearDirtyVariantLabels(caseType);
+    cfState.isMutating = true;
+    showBannerError("");
+    try {
+      const res = await fetch(`/api/custom-fonts/jobs/${encodeURIComponent(cfState.jobId)}/variants/${caseType}`, {
+        method: "DELETE",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        cfState.variants[caseType] = data;
+      }
+      renderVariantStepUI();
+    } catch {
+      showBannerError("Gagal menghapus slot variasi.");
+    } finally {
+      cfState.isMutating = false;
+    }
+  }
+
   // ── Event Binding ─────────────────────────────────────────────────────────
 
   if (cfEls.btnOpen) {
@@ -1070,8 +1880,13 @@
   }
   if (cfEls.modal) {
     cfEls.modal.addEventListener("click", (e) => {
-      // Cegah tutup tak sengaja saat sedang memproses atau sedang review potongan karakter
-      if (e.target === cfEls.modal && cfState.step !== "processing" && cfState.step !== "review") {
+      // Cegah tutup tak sengaja saat sedang memproses, review basic, atau pemetaan variasi
+      if (
+        e.target === cfEls.modal &&
+        cfState.step !== "processing" &&
+        cfState.step !== "review" &&
+        cfState.step !== "variants"
+      ) {
         closeModal();
       }
     });
@@ -1116,9 +1931,65 @@
   }
 
   if (cfEls.btnAnalyze) cfEls.btnAnalyze.addEventListener("click", submitAnalyzeJob);
-  if (cfEls.btnGenerate) cfEls.btnGenerate.addEventListener("click", submitBuildJob);
+  if (cfEls.btnNextVariants) cfEls.btnNextVariants.addEventListener("click", openVariantsStep);
+  if (cfEls.btnBackReview) {
+    cfEls.btnBackReview.addEventListener("click", () => {
+      setStep("review");
+      if (cfState.reviewData) renderReviewData(cfState.reviewData);
+    });
+  }
+  if (cfEls.btnVariantsBuild) cfEls.btnVariantsBuild.addEventListener("click", submitBuildJob);
   if (cfEls.btnUseEditor) cfEls.btnUseEditor.addEventListener("click", applyBuiltFontInEditor);
   if (cfEls.btnReupload) cfEls.btnReupload.addEventListener("click", resetWizardToUpload);
+
+  if (cfEls.varTabs) {
+    cfEls.varTabs.addEventListener("click", async (e) => {
+      const btn = e.target.closest(".cf-var-tab-btn[data-var-tab]");
+      if (!btn || cfState.varBusy) return;
+      await flushPendingVariantSaves();
+      cfState.varTab = btn.dataset.varTab;
+      renderVariantStepUI();
+    });
+  }
+  if (cfEls.varDropzone && cfEls.varPhotoInput) {
+    cfEls.varDropzone.addEventListener("click", () => cfEls.varPhotoInput.click());
+    cfEls.varDropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      cfEls.varDropzone.classList.add("is-dragover");
+    });
+    cfEls.varDropzone.addEventListener("dragleave", () => {
+      cfEls.varDropzone.classList.remove("is-dragover");
+    });
+    cfEls.varDropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      cfEls.varDropzone.classList.remove("is-dragover");
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      uploadVariantFile(f);
+    });
+  }
+  if (cfEls.varPhotoInput) {
+    cfEls.varPhotoInput.addEventListener("change", (e) => {
+      const f = e.target.files && e.target.files[0];
+      uploadVariantFile(f);
+    });
+  }
+  if (cfEls.varBtnReplace && cfEls.varPhotoInput) {
+    cfEls.varBtnReplace.addEventListener("click", () => cfEls.varPhotoInput.click());
+  }
+  if (cfEls.varBtnClear) {
+    cfEls.varBtnClear.addEventListener("click", () => clearVariantSlot(cfState.varTab));
+  }
+  if (cfEls.varMergeGroup) {
+    cfEls.varMergeGroup.addEventListener("click", async (e) => {
+      const btn = e.target.closest(".pill[data-var-merge]");
+      if (!btn) return;
+      await flushPendingVariantSaves();
+      sendVariantRemerge(cfState.varTab, btn.dataset.varMerge);
+    });
+  }
+  if (cfEls.varContactImg) {
+    cfEls.varContactImg.addEventListener("click", () => cfEls.varContactImg.classList.toggle("is-zoomed"));
+  }
   if (cfEls.btnBackLibrary) {
     cfEls.btnBackLibrary.addEventListener("click", () => {
       closeModal();

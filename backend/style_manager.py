@@ -129,6 +129,42 @@ def _build_custom_style_dict(row: dict) -> Optional[dict]:
         if not ttf_abs.is_file():
             return None
         fid = row["id"]
+
+        # Muat daftar file TTF variasi opsional (case-sensitive: kecil->kecil, kapital->kapital)
+        variant_map: Dict[str, List[Tuple[str, float]]] = {}
+        var_chars_set = set()
+        var_glyph_total = 0
+        try:
+            raw_variants = json.loads(row.get("variants_json") or "[]")
+            if isinstance(raw_variants, list):
+                for v_item in raw_variants:
+                    if not isinstance(v_item, dict):
+                        continue
+                    v_rel = str(v_item.get("ttf_path") or "")
+                    if not v_rel:
+                        continue
+                    v_abs = from_rel_storage(v_rel)
+                    if not v_abs.is_file():
+                        continue
+                    v_abs_str = str(v_abs)
+                    v_chars = str(v_item.get("chars") or "")
+                    s_fixes = v_item.get("scale_fixes") if isinstance(v_item.get("scale_fixes"), dict) else {}
+                    for ch in v_chars:
+                        if not ("a" <= ch <= "z" or "A" <= ch <= "Z"):
+                            continue
+                        sf = float(s_fixes.get(ch, 1.0)) if ch in s_fixes else 1.0
+                        sf = max(0.72, min(1.35, sf))
+                        variant_map.setdefault(ch, []).append((v_abs_str, sf))
+                        var_chars_set.add(ch)
+                        var_glyph_total += 1
+        except Exception:
+            variant_map = {}
+            var_chars_set = set()
+            var_glyph_total = 0
+
+        ordered_var_chars = "".join(sorted(var_chars_set, key=lambda c: (0 if c.islower() else 1, c)))
+        desc_extra = f" + {var_glyph_total} variasi" if var_glyph_total > 0 else ""
+
         return _merge_defaults({
             "name": row["name"],
             "category": "more",
@@ -137,11 +173,14 @@ def _build_custom_style_dict(row: dict) -> Optional[dict]:
             "family": row["family_name"],
             "charset_mode": row.get("charset_mode", "basic_latin"),
             "glyph_count": int(row.get("glyph_count", 0)),
+            "variant_map": variant_map,
+            "variant_chars": ordered_var_chars,
+            "variant_count": var_glyph_total,
             "created_at": row.get("created_at", ""),
             "woff2_url": f"/api/custom-fonts/{fid}/file/woff2",
             "ttf_url": f"/api/custom-fonts/{fid}/file/ttf",
             "preview_url": f"/api/custom-fonts/{fid}/preview",
-            "description": f"Font tulisan tangan pribadi ({int(row.get('glyph_count', 0))} huruf)",
+            "description": f"Font tulisan tangan pribadi ({int(row.get('glyph_count', 0))} huruf{desc_extra})",
             "variation_level": "high",
             "seed_intensity": 1.05,
             "font_file": str(ttf_abs),
@@ -250,6 +289,8 @@ def list_styles_meta() -> List[Dict]:
                     "family": s.get("family"),
                     "charset_mode": s.get("charset_mode"),
                     "glyph_count": s.get("glyph_count", 0),
+                    "variant_chars": s.get("variant_chars", ""),
+                    "variant_count": int(s.get("variant_count", 0)),
                     "created_at": s.get("created_at", ""),
                     "woff2_url": s.get("woff2_url"),
                     "ttf_url": s.get("ttf_url"),

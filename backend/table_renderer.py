@@ -380,11 +380,27 @@ def render_table_block(
 
     border_mode = table_border if table_border in VALID_TABLE_BORDERS else "grid"
     first_reg = writable_regions[reg_idx]
+    pitch = _estimate_pitch(writable_regions, reg_idx)
+
+    # Pengaman headroom tepi atas kertas: jika tabel dimulai tepat di baris paling atas (tanpa prev_region)
+    # dan garis batas atas (y_baseline - pitch) keluar dari atas kertas (<8px), geser 1 baris ke bawah
+    # agar batas atas kotak tabel tertutup penuh & tinggi sel baris pertama tetap normal.
+    abs_first_probe = getattr(first_reg, "index", 0)
+    has_prev_probe = bool(
+        all_line_regions and abs_first_probe > 0 and any(getattr(c, "index", -1) == abs_first_probe - 1 for c in all_line_regions)
+    )
+    if (
+        not has_prev_probe
+        and (_region_y_at(first_reg, float(first_reg.x_start)) - pitch) < 8.0
+        and reg_idx + 1 < len(writable_regions)
+    ):
+        reg_idx += 1
+        first_reg = writable_regions[reg_idx]
+        pitch = _estimate_pitch(writable_regions, reg_idx)
+
     table_x0 = int(first_reg.x_start)
     table_x1 = int(first_reg.x_end)
     table_w = max(table_x1 - table_x0, 60)
-
-    pitch = _estimate_pitch(writable_regions, reg_idx)
     font_path_str = str(resolve_font_path(style))
     cell_scale = _adaptive_table_font_scale(n_cols)
     cell_font_size = max(10, int(round(base_font_size * cell_scale)))
@@ -457,6 +473,17 @@ def render_table_block(
         })
         cur_reg += max_lines_in_row
 
+    # Aturan anti-header yatim: bila tabel punya header + baris isi dan sisa halaman ini
+    # HANYA muat baris header saja (0 baris isi), geser seluruh tabel ke halaman berikutnya.
+    if (
+        len(fitted_rows) == 1
+        and fitted_rows[0].get("is_header")
+        and len(all_rows) >= 2
+        and reg_idx > 0
+    ):
+        fitted_rows = []
+        cur_reg = reg_idx
+
     if split_meta is not None:
         split_meta["fitted_rows_count"] = len(fitted_rows)
 
@@ -478,8 +505,8 @@ def render_table_block(
 
     def _top_border_y(global_x: float) -> float:
         if prev_region is not None:
-            return _region_y_at(prev_region, global_x)
-        return _region_y_at(first_reg, global_x) - pitch
+            return max(6.0, _region_y_at(prev_region, global_x))
+        return max(6.0, _region_y_at(first_reg, global_x) - pitch)
 
     # Tentukan batas kanvas Y keseluruhan tabel dengan margin aman atas & bawah
     sample_xs = np.linspace(float(table_x0), float(table_x1), 16)
@@ -655,10 +682,15 @@ def render_table_block(
 
                         paste_x = int(round(char_local_x + var.x_offset_px - ink_left))
                         y_base_canvas = y_base_global - canvas_top_y - baseline_lift
+                        cell_dy_raw = var.baseline_shift_px * 0.85 + it.get("word_dy", 0.0) * 0.75
+                        cell_dy = (
+                            injector.clamp_total_vertical_offset(cell_dy_raw, line_h=pitch, scale=0.78)
+                            if (injector is not None and hasattr(injector, "clamp_total_vertical_offset"))
+                            else cell_dy_raw
+                        )
                         paste_y = int(round(
                             y_base_canvas - char_img.height / 2.0
-                            + var.baseline_shift_px * 0.85
-                            + it.get("word_dy", 0.0) * 0.75
+                            + cell_dy
                         ))
 
                         if paste_x >= col_right_limit_local or paste_x >= canvas_w:

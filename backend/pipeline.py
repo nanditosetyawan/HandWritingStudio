@@ -20,7 +20,12 @@ from paper_filter import apply_paper_filter, VALID_FILTERS, _safe_unit
 from line_detector import detect_lines, annotate_lines, LineRegion
 from style_manager import load_style
 from variation_injector import pick_filtered_seed
-from handwriting_engine import TextRenderSplit, _has_printable_text, render_text_with_overflow
+from handwriting_engine import (
+    TextRenderSplit,
+    _has_printable_text,
+    normalize_rand_caps_letters,
+    render_text_with_overflow,
+)
 from table_renderer import VALID_TABLE_BORDERS
 from composer import (
     ExportCancelledError,
@@ -36,9 +41,10 @@ from composer import (
 
 
 _MAX_CACHE = 32
-_MAX_DISK_CACHE = 40
+_MAX_DISK_CACHE = 160
+_MAX_LIVE_SPLIT_CACHE = 48
 _CANONICAL_SUPERSAMPLE = 3
-MAX_BATCH_PAGES = 25
+MAX_BATCH_PAGES = None  # Tanpa batas jumlah halaman batch
 _MIN_HD_PAPER_DIM = 2400
 _MIN_HD_LINE_H = 50
 _MAX_HD_PAPER_DIM = 3200
@@ -47,8 +53,17 @@ _VALID_HEX_COLOR_RE = re.compile(r"^#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
 _CACHE_LOCK = threading.RLock()
 _PAPER_CACHE: OrderedDict[str, dict] = OrderedDict()
+_LIVE_SPLIT_CACHE: OrderedDict[tuple, TextRenderSplit] = OrderedDict()
 _DISK_CACHE_DIR = Path(tempfile.gettempdir()) / "hw_paper_cache_v16"
 _DISK_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _purge_live_splits_for_entry(entry_obj: dict) -> None:
+    """Bersihkan semua slot live split milik entry kertas yang di-evict (panggil di dalam _CACHE_LOCK)."""
+    eid = id(entry_obj)
+    stale_keys = [k for k in _LIVE_SPLIT_CACHE.keys() if k[0] == eid]
+    for k in stale_keys:
+        _LIVE_SPLIT_CACHE.pop(k, None)
 
 
 def _is_valid_paper_id(paper_id: Optional[str]) -> bool:
@@ -179,13 +194,18 @@ def _cache_put(paper_id: str, entry: dict) -> None:
     if not _is_valid_paper_id(paper_id):
         raise ValueError("paper_id tidak valid.")
     with _CACHE_LOCK:
+        old_entry = _PAPER_CACHE.get(paper_id)
+        if old_entry is not None and old_entry is not entry:
+            _purge_live_splits_for_entry(old_entry)
         if paper_id in _PAPER_CACHE:
             _PAPER_CACHE.move_to_end(paper_id)
         _PAPER_CACHE[paper_id] = entry
         while len(_PAPER_CACHE) > _MAX_CACHE:
             _, evicted = _PAPER_CACHE.popitem(last=False)
+            _purge_live_splits_for_entry(evicted)
             evicted.pop("_last_live_key", None)
             evicted.pop("_last_live_split", None)
+            evicted.pop("warped_pil", None)
 
         # Simpan ke disk memakai format non-pickle yang aman (PNG + JSON)
         try:
@@ -234,7 +254,11 @@ def _cache_get(paper_id: Optional[str]) -> Optional[dict]:
                 }
                 _PAPER_CACHE[paper_id] = entry
                 while len(_PAPER_CACHE) > _MAX_CACHE:
-                    _PAPER_CACHE.popitem(last=False)
+                    _, evicted = _PAPER_CACHE.popitem(last=False)
+                    _purge_live_splits_for_entry(evicted)
+                    evicted.pop("_last_live_key", None)
+                    evicted.pop("_last_live_split", None)
+                    evicted.pop("warped_pil", None)
                 return entry
             except Exception:
                 return None
@@ -318,7 +342,10 @@ def _join_adjacent_page_texts(cur_text: str, next_text: str, joiner: str = " ") 
     if not cur.strip():
         return nxt
     sep = "\n" if (joiner == "\n" or cur.endswith("\n") or nxt.startswith("|") or nxt.startswith("- ") or nxt.startswith("* ")) else " "
-    left = cur.rstrip(" \t") if sep == "\n" else cur.rstrip()
+    if sep == "\n" and nxt.startswith("|") and cur.rstrip().endswith("|"):
+        left = cur.rstrip()
+    else:
+        left = cur.rstrip(" \t") if sep == "\n" else cur.rstrip()
     return f"{left}{sep}{nxt}"
 
 
@@ -333,6 +360,13 @@ def _get_or_render_canonical_split(
     clamped_chaos: float,
     table_border: str = "grid",
     cont_indent: float = 0.0,
+    fatigue: bool = False,
+    page_index: int = 0,
+    rand_caps_rate: float = 0.0,
+    rand_caps_letters: str = "",
+    variant_prob: float = 0.0,
+    font_scale: float = 1.0,
+    line_flow: float = 0.5,
 ) -> TextRenderSplit:
     """
     Render tulisan pada koordinat kanonik `cached['line_regions']` dengan parameter
@@ -342,15 +376,39 @@ def _get_or_render_canonical_split(
     norm_seed = int(seed) if seed is not None else None
     eff_border = table_border if table_border in VALID_TABLE_BORDERS else "grid"
     eff_cont = round(max(0.0, min(float(cont_indent or 0.0), 6.0)), 4)
+    eff_fatigue = bool(fatigue)
+    eff_page_idx = max(0, int(page_index or 0)) if eff_fatigue else 0
+    eff_caps_rate = round(_safe_unit(rand_caps_rate, 0.0, 1.0, 0.0), 4)
+    eff_caps_letters = normalize_rand_caps_letters(rand_caps_letters) if eff_caps_rate > 0.0 else ""
+    eff_var_prob = round(_safe_unit(variant_prob, 0.0, 1.0, 0.0), 4)
+    eff_font_scale = round(_safe_unit(font_scale, 0.65, 1.35, 1.0), 4)
+    eff_line_flow = round(_safe_unit(line_flow, 0.0, 1.0, 0.5), 4)
     line_regions = cached["line_regions"]
     avail_total = max(0, len(line_regions) - max(0, eff_start - 1))
-    render_key = (safe_text, style_name, ink_color_hex, norm_seed, eff_start, ink_weight, clamped_chaos, eff_border, eff_cont)
+    render_key = (
+        safe_text,
+        style_name,
+        ink_color_hex,
+        norm_seed,
+        eff_start,
+        ink_weight,
+        clamped_chaos,
+        eff_border,
+        eff_cont,
+        eff_fatigue,
+        eff_page_idx,
+        eff_caps_rate,
+        eff_caps_letters,
+        eff_var_prob,
+        eff_font_scale,
+        eff_line_flow,
+    )
+    split_cache_key = (id(cached), render_key)
     with _CACHE_LOCK:
-        cached_hit = cached.get("_last_live_key") == render_key and cached.get("_last_live_split") is not None
-        cached_split = cached["_last_live_split"] if cached_hit else None
-
-    if cached_hit:
-        return cached_split
+        cached_split = _LIVE_SPLIT_CACHE.get(split_cache_key)
+        if cached_split is not None:
+            _LIVE_SPLIT_CACHE.move_to_end(split_cache_key)
+            return cached_split
 
     if _has_printable_text(safe_text):
         style = load_style(style_name)
@@ -367,13 +425,22 @@ def _get_or_render_canonical_split(
             chaos=clamped_chaos,
             table_border=eff_border,
             cont_indent=eff_cont,
+            fatigue=eff_fatigue,
+            page_index=eff_page_idx,
+            rand_caps_rate=eff_caps_rate,
+            rand_caps_letters=eff_caps_letters,
+            variant_prob=eff_var_prob,
+            font_scale=eff_font_scale,
+            line_flow=eff_line_flow,
         )
     else:
         split_res = TextRenderSplit([], safe_text.replace("\r\n", "\n"), "", " ", avail_total, 0.0)
 
     with _CACHE_LOCK:
-        cached["_last_live_key"] = render_key
-        cached["_last_live_split"] = split_res
+        _LIVE_SPLIT_CACHE[split_cache_key] = split_res
+        _LIVE_SPLIT_CACHE.move_to_end(split_cache_key)
+        while len(_LIVE_SPLIT_CACHE) > _MAX_LIVE_SPLIT_CACHE:
+            _LIVE_SPLIT_CACHE.popitem(last=False)
     return split_res
 
 
@@ -388,6 +455,13 @@ def _get_or_render_canonical_lines(
     clamped_chaos: float,
     table_border: str = "grid",
     cont_indent: float = 0.0,
+    fatigue: bool = False,
+    page_index: int = 0,
+    rand_caps_rate: float = 0.0,
+    rand_caps_letters: str = "",
+    variant_prob: float = 0.0,
+    font_scale: float = 1.0,
+    line_flow: float = 0.5,
 ) -> list:
     return _get_or_render_canonical_split(
         cached=cached,
@@ -400,6 +474,13 @@ def _get_or_render_canonical_lines(
         clamped_chaos=clamped_chaos,
         table_border=table_border,
         cont_indent=cont_indent,
+        fatigue=fatigue,
+        page_index=page_index,
+        rand_caps_rate=rand_caps_rate,
+        rand_caps_letters=rand_caps_letters,
+        variant_prob=variant_prob,
+        font_scale=font_scale,
+        line_flow=line_flow,
     ).rendered_lines
 
 
@@ -422,6 +503,13 @@ def render_live(
     next_text: str = "",
     next_joiner: str = " ",
     cont_indent: float = 0.0,
+    fatigue: bool = False,
+    page_index: int = 0,
+    rand_caps_rate: float = 0.0,
+    rand_caps_letters: str = "",
+    variant_prob: float = 0.0,
+    font_scale: float = 1.0,
+    line_flow: float = 0.5,
 ) -> dict:
     """Render live cepat menggunakan kanvas kanonik & cache baris tulisan (preview == export)."""
     cached = _cache_get(paper_id)
@@ -435,7 +523,14 @@ def render_live(
     eff_start = _resolve_start_line(
         start_line, cached.get("paper_mode", "auto"), len(line_regions)
     )
-    clamped_chaos = _safe_unit(chaos, 0.25, 1.0, 1.0)
+    clamped_chaos = _safe_unit(chaos, 0.0, 1.0, 1.0)
+    eff_fatigue = bool(fatigue)
+    eff_page_idx = max(0, int(page_index or 0))
+    eff_caps_rate = _safe_unit(rand_caps_rate, 0.0, 1.0, 0.0)
+    eff_caps_letters = normalize_rand_caps_letters(rand_caps_letters)
+    eff_var_prob = _safe_unit(variant_prob, 0.0, 1.0, 0.0)
+    eff_font_scale = _safe_unit(font_scale, 0.65, 1.35, 1.0)
+    eff_line_flow = _safe_unit(line_flow, 0.0, 1.0, 0.5)
     eff_filter = paper_filter if paper_filter in VALID_FILTERS else "none"
     eff_border = table_border if table_border in VALID_TABLE_BORDERS else "grid"
     eff_opacity = _safe_unit(filter_opacity, 0.0, 1.0, 1.0)
@@ -455,6 +550,13 @@ def render_live(
         clamped_chaos=clamped_chaos,
         table_border=eff_border,
         cont_indent=cont_indent,
+        fatigue=eff_fatigue,
+        page_index=eff_page_idx,
+        rand_caps_rate=eff_caps_rate,
+        rand_caps_letters=eff_caps_letters,
+        variant_prob=eff_var_prob,
+        font_scale=eff_font_scale,
+        line_flow=eff_line_flow,
     )
 
     rendered_lines = split_res.rendered_lines
@@ -483,6 +585,13 @@ def render_live(
                 clamped_chaos=clamped_chaos,
                 table_border=eff_border,
                 cont_indent=cont_indent,
+                fatigue=eff_fatigue,
+                page_index=eff_page_idx,
+                rand_caps_rate=eff_caps_rate,
+                rand_caps_letters=eff_caps_letters,
+                variant_prob=eff_var_prob,
+                font_scale=eff_font_scale,
+                line_flow=eff_line_flow,
             )
             base_len = len((text or "").replace("\r\n", "\n").rstrip())
             if len(pull_res.fitted_text) > base_len or (not (text or "").strip() and pull_res.fitted_text.strip()):
@@ -534,6 +643,13 @@ def render_live(
         "ink_weight": ink_weight,
         "seed_used": seed,
         "chaos": clamped_chaos,
+        "fatigue": eff_fatigue,
+        "page_index": eff_page_idx,
+        "rand_caps_rate": eff_caps_rate,
+        "rand_caps_letters": eff_caps_letters,
+        "variant_prob": eff_var_prob,
+        "font_scale": eff_font_scale,
+        "line_flow": eff_line_flow,
         "paper_filter": eff_filter,
         "filter_opacity": eff_opacity,
         "table_border": eff_border,
@@ -561,6 +677,13 @@ def _render_fullres_page_image(
     crop_paper: bool = True,
     table_border: str = "grid",
     cont_indent: float = 0.0,
+    fatigue: bool = False,
+    page_index: int = 0,
+    rand_caps_rate: float = 0.0,
+    rand_caps_letters: str = "",
+    variant_prob: float = 0.0,
+    font_scale: float = 1.0,
+    line_flow: float = 0.5,
 ) -> dict:
     """Siapkan komposisi RGB resolusi penuh beserta metadata untuk satu halaman."""
     cached = _cache_get(paper_id) if paper_id else None
@@ -588,7 +711,14 @@ def _render_fullres_page_image(
     eff_start = _resolve_start_line(
         start_line, cached.get("paper_mode", paper_mode), len(line_regions)
     )
-    clamped_chaos = _safe_unit(chaos, 0.25, 1.0, 1.0)
+    clamped_chaos = _safe_unit(chaos, 0.0, 1.0, 1.0)
+    eff_fatigue = bool(fatigue)
+    eff_page_idx = max(0, int(page_index or 0))
+    eff_caps_rate = _safe_unit(rand_caps_rate, 0.0, 1.0, 0.0)
+    eff_caps_letters = normalize_rand_caps_letters(rand_caps_letters)
+    eff_var_prob = _safe_unit(variant_prob, 0.0, 1.0, 0.0)
+    eff_font_scale = _safe_unit(font_scale, 0.65, 1.35, 1.0)
+    eff_line_flow = _safe_unit(line_flow, 0.0, 1.0, 0.5)
     eff_filter = paper_filter if paper_filter in VALID_FILTERS else "none"
     eff_opacity = _safe_unit(filter_opacity, 0.0, 1.0, 1.0)
     eff_contrast = _safe_unit(filter_contrast, -1.0, 1.0, 0.0)
@@ -607,6 +737,13 @@ def _render_fullres_page_image(
         clamped_chaos=clamped_chaos,
         table_border=table_border,
         cont_indent=cont_indent,
+        fatigue=eff_fatigue,
+        page_index=eff_page_idx,
+        rand_caps_rate=eff_caps_rate,
+        rand_caps_letters=eff_caps_letters,
+        variant_prob=eff_var_prob,
+        font_scale=eff_font_scale,
+        line_flow=eff_line_flow,
     )
 
     filtered_warped = apply_paper_filter(
@@ -660,10 +797,22 @@ def run(
     crop_paper: bool = True,
     table_border: str = "grid",
     cont_indent: float = 0.0,
+    fatigue: bool = False,
+    page_index: int = 0,
+    rand_caps_rate: float = 0.0,
+    rand_caps_letters: str = "",
+    variant_prob: float = 0.0,
+    font_scale: float = 1.0,
+    line_flow: float = 0.5,
     progress_cb: Optional[Callable[[dict], None]] = None,
 ) -> dict:
     """Export hasil full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
     _emit_progress(progress_cb, 15, "render", "Merender tulisan tangan HD...")
+    eff_caps_rate = _safe_unit(rand_caps_rate, 0.0, 1.0, 0.0)
+    eff_caps_letters = normalize_rand_caps_letters(rand_caps_letters)
+    eff_var_prob = _safe_unit(variant_prob, 0.0, 1.0, 0.0)
+    eff_font_scale = _safe_unit(font_scale, 0.65, 1.35, 1.0)
+    eff_line_flow = _safe_unit(line_flow, 0.0, 1.0, 0.5)
     page_data = _render_fullres_page_image(
         image_bytes=image_bytes,
         text=text,
@@ -684,6 +833,13 @@ def run(
         crop_paper=bool(crop_paper),
         table_border=table_border,
         cont_indent=cont_indent,
+        fatigue=bool(fatigue),
+        page_index=max(0, int(page_index or 0)),
+        rand_caps_rate=eff_caps_rate,
+        rand_caps_letters=eff_caps_letters,
+        variant_prob=eff_var_prob,
+        font_scale=eff_font_scale,
+        line_flow=eff_line_flow,
     )
     cached = page_data["cached"]
     line_regions = page_data["line_regions"]
@@ -725,6 +881,13 @@ def run(
         "ink_weight": ink_weight,
         "seed_used": seed,
         "chaos": page_data["clamped_chaos"],
+        "fatigue": bool(fatigue),
+        "page_index": max(0, int(page_index or 0)),
+        "rand_caps_rate": eff_caps_rate,
+        "rand_caps_letters": eff_caps_letters,
+        "variant_prob": eff_var_prob,
+        "font_scale": eff_font_scale,
+        "line_flow": eff_line_flow,
         "paper_filter": page_data["eff_filter"],
         "filter_opacity": page_data["eff_opacity"],
     }
@@ -740,82 +903,110 @@ def run_batch(
     """Render beberapa halaman kertas independen berurutan menjadi PDF multi-halaman / ZIP."""
     if not pages:
         raise ValueError("Tidak ada halaman kertas yang siap diekspor.")
-    if len(pages) > MAX_BATCH_PAGES:
-        raise ValueError(f"Maksimal {MAX_BATCH_PAGES} halaman per ekspor batch.")
 
     n_total = len(pages)
     files_map = files_by_index or {}
     rgb_pages: List[Image.Image] = []
-    for idx, cfg in enumerate(pages):
-        _emit_progress(
-            progress_cb,
-            6 + (idx / max(n_total, 1)) * 60,
-            "render",
-            f"Merender halaman {idx + 1} dari {n_total}...",
-            current_page=idx + 1,
-            total_pages=n_total,
-        )
-        raw_seed = cfg.get("seed")
-        try:
-            seed_val = int(raw_seed) if raw_seed not in (None, "", "null") else None
-        except (TypeError, ValueError) as e:
-            raise ValueError(f"Seed variasi halaman ke-{idx + 1} harus berupa bilangan bulat.") from e
+    try:
+        for idx, cfg in enumerate(pages):
+            _emit_progress(
+                progress_cb,
+                6 + (idx / max(n_total, 1)) * 60,
+                "render",
+                f"Merender halaman {idx + 1} dari {n_total}...",
+                current_page=idx + 1,
+                total_pages=n_total,
+            )
+            raw_seed = cfg.get("seed")
+            try:
+                seed_val = int(raw_seed) if raw_seed not in (None, "", "null") else None
+            except (TypeError, ValueError) as e:
+                raise ValueError(f"Seed variasi halaman ke-{idx + 1} harus berupa bilangan bulat.") from e
 
-        raw_start = cfg.get("start_line")
-        try:
-            start_val = int(raw_start) if raw_start not in (None, "", "null") else None
-        except (TypeError, ValueError) as e:
-            raise ValueError(f"Baris mulai halaman ke-{idx + 1} harus berupa bilangan bulat.") from e
+            raw_start = cfg.get("start_line")
+            try:
+                start_val = int(raw_start) if raw_start not in (None, "", "null") else None
+            except (TypeError, ValueError) as e:
+                raise ValueError(f"Baris mulai halaman ke-{idx + 1} harus berupa bilangan bulat.") from e
 
-        raw_crop = cfg.get("crop_paper", True)
-        if isinstance(raw_crop, bool):
-            crop_val = raw_crop
-        elif isinstance(raw_crop, str):
-            crop_val = raw_crop.strip().lower() not in ("false", "0", "no", "off")
-        else:
-            crop_val = bool(raw_crop)
+            raw_crop = cfg.get("crop_paper", True)
+            if isinstance(raw_crop, bool):
+                crop_val = raw_crop
+            elif isinstance(raw_crop, str):
+                crop_val = raw_crop.strip().lower() not in ("false", "0", "no", "off")
+            else:
+                crop_val = bool(raw_crop)
 
-        page_data = _render_fullres_page_image(
-            image_bytes=files_map.get(idx),
-            text=str(cfg.get("text") or ""),
-            style_name=str(cfg.get("style_name") or "casual"),
-            ink_color_hex=str(cfg.get("ink_color") or "#141450"),
-            seed=seed_val,
-            paper_mode=str(cfg.get("paper_mode") or "auto"),
-            paper_id=cfg.get("paper_id") or None,
-            start_line=start_val,
-            ink_weight=str(cfg.get("ink_weight") or "normal"),
-            chaos=float(cfg.get("chaos", 1.0)),
-            paper_filter=str(cfg.get("paper_filter") or "none"),
-            filter_opacity=float(cfg.get("filter_opacity", 1.0)),
-            filter_contrast=float(cfg.get("filter_contrast", 0.0)),
-            filter_brightness=float(cfg.get("filter_brightness", 0.0)),
-            filter_shadows=float(cfg.get("filter_shadows", 0.0)),
-            filter_saturation=float(cfg.get("filter_saturation", 0.0)),
-            crop_paper=crop_val,
-            table_border=str(cfg.get("table_border") or "grid"),
-            cont_indent=float(cfg.get("cont_indent") or 0.0),
-        )
-        _emit_progress(
-            progress_cb,
-            6 + ((idx + 0.7) / max(n_total, 1)) * 60,
-            "render",
-            f"Menyiapkan halaman {idx + 1} dari {n_total}...",
-            current_page=idx + 1,
-            total_pages=n_total,
-        )
-        rgb_img = _build_composited_image(
-            page_data["filtered_warped"],
-            page_data["rendered_lines"],
-        )
-        rgb_pages.append(rgb_img)
+            raw_fatigue = cfg.get("fatigue", False)
+            if isinstance(raw_fatigue, bool):
+                fatigue_val = raw_fatigue
+            elif isinstance(raw_fatigue, str):
+                fatigue_val = raw_fatigue.strip().lower() in ("true", "1", "yes", "on")
+            else:
+                fatigue_val = bool(raw_fatigue)
 
-    return compose_batch(
-        rgb_pages=rgb_pages,
-        formats=selected_formats,
-        watermark=bool(watermark),
-        progress_cb=progress_cb,
-    )
+            raw_page_idx = cfg.get("page_index")
+            try:
+                page_idx_val = max(0, int(raw_page_idx)) if raw_page_idx not in (None, "", "null") else idx
+            except (TypeError, ValueError):
+                page_idx_val = idx
+
+            page_data = _render_fullres_page_image(
+                image_bytes=files_map.get(idx),
+                text=str(cfg.get("text") or ""),
+                style_name=str(cfg.get("style_name") or "casual"),
+                ink_color_hex=str(cfg.get("ink_color") or "#141450"),
+                seed=seed_val,
+                paper_mode=str(cfg.get("paper_mode") or "auto"),
+                paper_id=cfg.get("paper_id") or None,
+                start_line=start_val,
+                ink_weight=str(cfg.get("ink_weight") or "normal"),
+                chaos=float(cfg.get("chaos", 1.0)),
+                paper_filter=str(cfg.get("paper_filter") or "none"),
+                filter_opacity=float(cfg.get("filter_opacity", 1.0)),
+                filter_contrast=float(cfg.get("filter_contrast", 0.0)),
+                filter_brightness=float(cfg.get("filter_brightness", 0.0)),
+                filter_shadows=float(cfg.get("filter_shadows", 0.0)),
+                filter_saturation=float(cfg.get("filter_saturation", 0.0)),
+                crop_paper=crop_val,
+                table_border=str(cfg.get("table_border") or "grid"),
+                cont_indent=float(cfg.get("cont_indent") or 0.0),
+                fatigue=fatigue_val,
+                page_index=page_idx_val,
+                rand_caps_rate=float(cfg.get("rand_caps_rate") or 0.0),
+                rand_caps_letters=str(cfg.get("rand_caps_letters") or ""),
+                variant_prob=float(cfg.get("variant_prob") or 0.0),
+                font_scale=float(cfg.get("font_scale", 1.0) if cfg.get("font_scale") is not None else 1.0),
+                line_flow=float(cfg.get("line_flow", 0.5) if cfg.get("line_flow") is not None else 0.5),
+            )
+            _emit_progress(
+                progress_cb,
+                6 + ((idx + 0.7) / max(n_total, 1)) * 60,
+                "render",
+                f"Menyiapkan halaman {idx + 1} dari {n_total}...",
+                current_page=idx + 1,
+                total_pages=n_total,
+            )
+            rgb_img = _build_composited_image(
+                page_data["filtered_warped"],
+                page_data["rendered_lines"],
+            )
+            page_data.clear()
+            rgb_pages.append(rgb_img)
+
+        return compose_batch(
+            rgb_pages=rgb_pages,
+            formats=selected_formats,
+            watermark=bool(watermark),
+            progress_cb=progress_cb,
+        )
+    finally:
+        for im in rgb_pages:
+            try:
+                im.close()
+            except Exception:
+                pass
+        rgb_pages.clear()
 
 
 def _hex_to_rgb(hex_color: str) -> Tuple[int, int, int]:
