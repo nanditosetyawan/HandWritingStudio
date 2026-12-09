@@ -289,6 +289,9 @@ async def render_live_endpoint(
     if await request.is_disconnected():
         return JSONResponse(status_code=499, content={"detail": "Permintaan dibatalkan klien."})
 
+    live_slot, live_gen = pipeline.begin_live_render_slot(paper_id, eff_page_idx)
+    cancel_fn = lambda: pipeline.is_live_render_slot_stale(live_slot, live_gen)
+
     try:
         result = await run_in_threadpool(
             pipeline.render_live,
@@ -317,8 +320,11 @@ async def render_live_endpoint(
             variant_prob=eff_var_prob,
             font_scale=eff_font_scale,
             line_flow=eff_line_flow,
+            cancel_check=cancel_fn,
         )
         return JSONResponse(content=result)
+    except pipeline.RenderCancelledError:
+        return JSONResponse(status_code=499, content={"detail": "Permintaan lama dibatalkan oleh perubahan terbaru."})
     except NotAPaperError as e:
         return JSONResponse(
             status_code=422,

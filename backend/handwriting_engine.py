@@ -20,7 +20,11 @@ import struct
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from typing import FrozenSet, List, Tuple, Optional
+from typing import Callable, FrozenSet, List, Tuple, Optional
+
+
+class RenderCancelledError(RuntimeError):
+    """Dilempar saat render live dibatalkan kooperatif karena ada perubahan baru untuk halaman yang sama."""
 
 from variation_injector import (
     VariationInjector,
@@ -892,6 +896,7 @@ def render_text_with_overflow(
     variant_prob: float = 0.0,
     font_scale: float = 1.0,
     line_flow: float = 0.5,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> TextRenderSplit:
     """
     Render teks & tabel mulai dari `start_line` (1-based) sekaligus menentukan titik
@@ -950,6 +955,8 @@ def render_text_with_overflow(
     safe_cont_indent = max(0.0, float(cont_indent or 0.0))
 
     for block, s_li, e_li in block_entries:
+        if cancel_check is not None and cancel_check():
+            raise RenderCancelledError("Render dibatalkan oleh permintaan terbaru.")
         block_start_char = line_spans[s_li][0] if s_li < len(line_spans) else len(norm_text)
         if reg_idx >= avail_total:
             if _has_printable_text(norm_text[block_start_char:]):
@@ -1004,6 +1011,8 @@ def render_text_with_overflow(
             continue
 
         for p_offset, para in enumerate(block.lines):
+            if cancel_check is not None and cancel_check():
+                raise RenderCancelledError("Render dibatalkan oleh permintaan terbaru.")
             li = s_li + p_offset
             p_start = line_spans[li][0] if li < len(line_spans) else len(norm_text)
             if reg_idx >= avail_total:

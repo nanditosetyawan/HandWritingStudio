@@ -21,6 +21,7 @@ from line_detector import detect_lines, annotate_lines, LineRegion
 from style_manager import load_style
 from variation_injector import pick_filtered_seed
 from handwriting_engine import (
+    RenderCancelledError,
     TextRenderSplit,
     _has_printable_text,
     normalize_rand_caps_letters,
@@ -42,7 +43,7 @@ from composer import (
 
 _MAX_CACHE = 32
 _MAX_DISK_CACHE = 160
-_MAX_LIVE_SPLIT_CACHE = 48
+_MAX_LIVE_SPLIT_CACHE = 72
 _CANONICAL_SUPERSAMPLE = 3
 MAX_BATCH_PAGES = None  # Tanpa batas jumlah halaman batch
 _MIN_HD_PAPER_DIM = 2400
@@ -54,6 +55,27 @@ _VALID_HEX_COLOR_RE = re.compile(r"^#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 _CACHE_LOCK = threading.RLock()
 _PAPER_CACHE: OrderedDict[str, dict] = OrderedDict()
 _LIVE_SPLIT_CACHE: OrderedDict[tuple, TextRenderSplit] = OrderedDict()
+_LIVE_SLOT_GEN: dict[tuple[str, int], int] = {}
+_LIVE_SLOT_GEN_SEQ = 0
+
+
+def begin_live_render_slot(paper_id: str, page_index: int) -> tuple[tuple[str, int], int]:
+    """Catat generasi render live terbaru untuk 1 halaman agar render lama langsung berhenti kooperatif."""
+    global _LIVE_SLOT_GEN_SEQ
+    slot = (str(paper_id or ""), max(0, int(page_index or 0)))
+    with _CACHE_LOCK:
+        _LIVE_SLOT_GEN_SEQ += 1
+        gen = _LIVE_SLOT_GEN_SEQ
+        _LIVE_SLOT_GEN[slot] = gen
+        if len(_LIVE_SLOT_GEN) > 256:
+            oldest_key = next(iter(_LIVE_SLOT_GEN))
+            if oldest_key != slot:
+                _LIVE_SLOT_GEN.pop(oldest_key, None)
+        return slot, gen
+
+
+def is_live_render_slot_stale(slot: tuple[str, int], gen: int) -> bool:
+    return _LIVE_SLOT_GEN.get(slot) != gen
 _DISK_CACHE_DIR = Path(tempfile.gettempdir()) / "hw_paper_cache_v16"
 _DISK_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -367,6 +389,7 @@ def _get_or_render_canonical_split(
     variant_prob: float = 0.0,
     font_scale: float = 1.0,
     line_flow: float = 0.5,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> TextRenderSplit:
     """
     Render tulisan pada koordinat kanonik `cached['line_regions']` dengan parameter
@@ -432,6 +455,7 @@ def _get_or_render_canonical_split(
             variant_prob=eff_var_prob,
             font_scale=eff_font_scale,
             line_flow=eff_line_flow,
+            cancel_check=cancel_check,
         )
     else:
         split_res = TextRenderSplit([], safe_text.replace("\r\n", "\n"), "", " ", avail_total, 0.0)
@@ -439,6 +463,25 @@ def _get_or_render_canonical_split(
     with _CACHE_LOCK:
         _LIVE_SPLIT_CACHE[split_cache_key] = split_res
         _LIVE_SPLIT_CACHE.move_to_end(split_cache_key)
+        # Simpan juga alias fitted_text (overflow="") dan combined (fitted+overflow) agar render/pullback/download berikutnya instant cache hit
+        if split_res.overflow_text and split_res.fitted_text and split_res.fitted_text != safe_text:
+            fitted_key = (id(cached), (split_res.fitted_text,) + render_key[1:])
+            _LIVE_SPLIT_CACHE[fitted_key] = TextRenderSplit(
+                rendered_lines=split_res.rendered_lines,
+                fitted_text=split_res.fitted_text,
+                overflow_text="",
+                overflow_joiner=" ",
+                lines_available=split_res.lines_available,
+                overflow_cont_indent=0.0,
+            )
+            _LIVE_SPLIT_CACHE.move_to_end(fitted_key)
+            rejoined_text = _join_adjacent_page_texts(
+                split_res.fitted_text, split_res.overflow_text, split_res.overflow_joiner
+            )
+            if rejoined_text != safe_text:
+                rejoined_key = (id(cached), (rejoined_text,) + render_key[1:])
+                _LIVE_SPLIT_CACHE[rejoined_key] = split_res
+                _LIVE_SPLIT_CACHE.move_to_end(rejoined_key)
         while len(_LIVE_SPLIT_CACHE) > _MAX_LIVE_SPLIT_CACHE:
             _LIVE_SPLIT_CACHE.popitem(last=False)
     return split_res
@@ -510,8 +553,11 @@ def render_live(
     variant_prob: float = 0.0,
     font_scale: float = 1.0,
     line_flow: float = 0.5,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> dict:
     """Render live cepat menggunakan kanvas kanonik & cache baris tulisan (preview == export)."""
+    if cancel_check is not None and cancel_check():
+        raise RenderCancelledError("Render dibatalkan oleh permintaan terbaru.")
     cached = _cache_get(paper_id)
     if cached is None:
         raise KeyError(f"paper_id '{paper_id}' tidak ada di cache. Silakan upload/deteksi ulang.")
@@ -557,6 +603,7 @@ def render_live(
         variant_prob=eff_var_prob,
         font_scale=eff_font_scale,
         line_flow=eff_line_flow,
+        cancel_check=cancel_check,
     )
 
     rendered_lines = split_res.rendered_lines
@@ -567,8 +614,25 @@ def render_live(
     pulled_remaining_next: Optional[str] = None
     pulled_remaining_cont_indent: Optional[float] = None
 
-    if not overflow_text and _has_printable_text(next_text):
-        next_norm = next_text.replace("\r\n", "\n").replace("\r", "\n").lstrip()
+    # Optimasi anti double-render: bila seluruh baris kertas sudah penuh (lines_filled >= lines_available)
+    # dan teks halaman berikutnya wajib mulai di baris baru (\n, tabel, atau bullet), mustahil menarik konten -> skip!
+    lines_filled_now = _count_rendered_lines(rendered_lines)
+    next_norm_probe = (next_text or "").replace("\r\n", "\n").replace("\r", "\n").lstrip()
+    starts_new_line_next = (
+        next_joiner == "\n"
+        or (text or "").replace("\r\n", "\n").endswith("\n")
+        or next_norm_probe.startswith(("|", "- ", "* "))
+    )
+    can_possibly_pull = (
+        not overflow_text
+        and _has_printable_text(next_norm_probe)
+        and not (lines_filled_now >= split_res.lines_available and starts_new_line_next)
+    )
+
+    if can_possibly_pull:
+        if cancel_check is not None and cancel_check():
+            raise RenderCancelledError("Render dibatalkan oleh permintaan terbaru.")
+        next_norm = next_norm_probe
         cand_head = next_norm
         cand_tail = ""
 
@@ -592,9 +656,16 @@ def render_live(
                 variant_prob=eff_var_prob,
                 font_scale=eff_font_scale,
                 line_flow=eff_line_flow,
+                cancel_check=cancel_check,
             )
-            base_len = len((text or "").replace("\r\n", "\n").rstrip())
-            if len(pull_res.fitted_text) > base_len or (not (text or "").strip() and pull_res.fitted_text.strip()):
+            cur_norm_r = (text or "").replace("\r\n", "\n").rstrip()
+            base_len = len(cur_norm_r)
+            # Hanya tarik teks jika benar-benar ada konten baru yang berpindah dari next_text (anti loop reformat tabel)
+            actually_pulled = (
+                (len(pull_res.fitted_text) > base_len or (not cur_norm_r.strip() and pull_res.fitted_text.strip()))
+                and pull_res.overflow_text.strip() != next_norm.strip()
+            )
+            if actually_pulled:
                 rendered_lines = pull_res.rendered_lines
                 fitted_text = pull_res.fitted_text
                 overflow_joiner = pull_res.overflow_joiner

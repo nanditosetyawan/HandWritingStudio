@@ -1892,7 +1892,8 @@ function onPagePropertyEdited(kind, page, renderDelayMs = 0, deferLeaderUntilDet
   if (idx === 0) {
     const hasSyncedFollower = state.pages.some((p, i) => i > 0 && p[propKey] === "checked");
     if (!deferLeaderUntilDetect && (state[modeKey] === "checked" || hasSyncedFollower)) {
-      propagateFromLeader(kind, true, Math.max(renderDelayMs, 75));
+      const followerDelay = renderDelayMs >= 100 ? Math.max(renderDelayMs * 2, 320) : Math.max(renderDelayMs, 140);
+      propagateFromLeader(kind, true, followerDelay);
     }
   } else if (idx > 0 && (kind === "paper" || getEffectiveTriStateForPage(page, kind) === "checked")) {
     page[propKey] = "different";
@@ -3307,7 +3308,7 @@ async function detectPaperForPage(pageId, showSpinner = true, triggerPill = null
 
 // ── Priority Global Render Queue + AbortController + Anti-Flicker ────────────
 
-const MAX_CONCURRENT_LIVE_RENDERS = 3;
+const MAX_CONCURRENT_LIVE_RENDERS = 2;
 const liveRenderQueue = new Set();
 let liveRenderActiveCount = 0;
 const liveRenderMetrics = {
@@ -5635,7 +5636,7 @@ function handleTextChange(nextText, source = "inline") {
   syncTextEditorMeta(clamped);
   updateButtons();
   updateProgressiveReveal();
-  triggerLiveRenderForPage(page.id, 45);
+  triggerLiveRenderForPage(page.id, 150);
 }
 
 function openTextEditorModal() {
@@ -6950,7 +6951,13 @@ els.chaosSlider.addEventListener("input", () => {
     page.chaosSliderVal = Number(els.chaosSlider.value);
   }
   updateChaosUI();
-  onPagePropertyEdited("style", page, 35);
+  onPagePropertyEdited("style", page, 160);
+});
+els.chaosSlider.addEventListener("change", () => {
+  const page = getActivePage();
+  if (isStyleLockedForPage(page)) return;
+  if (isCustomStyleActive(page) ? page.customNaturalAuto : page.chaosAuto) return;
+  onPagePropertyEdited("style", page, 0);
 });
 
 if (els.fatigueToggle) {
@@ -7562,7 +7569,12 @@ if (els.fontScaleSlider) {
     const pct = Math.max(65, Math.min(135, Math.round(Number(els.fontScaleSlider.value || 100) / 5) * 5));
     page.fontScale = pct;
     updateFontScaleUI(page);
-    onPagePropertyEdited("style", page, 45);
+    onPagePropertyEdited("style", page, 160);
+  });
+  els.fontScaleSlider.addEventListener("change", () => {
+    const page = getActivePage();
+    if (isStyleLockedForPage(page)) return;
+    onPagePropertyEdited("style", page, 0);
   });
 }
 if (els.btnFontScaleDec) {
@@ -7602,7 +7614,12 @@ if (els.lineFlowSlider) {
     if (isStyleLockedForPage(page) || !isCustomStyleActive(page)) return;
     page.lineFlow = Math.max(0, Math.min(100, Math.round(Number(els.lineFlowSlider.value || 50) / 5) * 5));
     updateAdvanceUI(page);
-    onPagePropertyEdited("style", page, 45);
+    onPagePropertyEdited("style", page, 160);
+  });
+  els.lineFlowSlider.addEventListener("change", () => {
+    const page = getActivePage();
+    if (isStyleLockedForPage(page) || !isCustomStyleActive(page)) return;
+    onPagePropertyEdited("style", page, 0);
   });
 }
 if (els.lineFlowPresets) {
@@ -7622,7 +7639,12 @@ if (els.variantProbSlider) {
     if (isStyleLockedForPage(page) || !getEffectiveVariantMeta(page).hasVariants) return;
     page.variantProb = Math.max(0, Math.min(100, Number(els.variantProbSlider.value || 0)));
     updateAdvanceUI(page);
-    onPagePropertyEdited("style", page, 45);
+    onPagePropertyEdited("style", page, 160);
+  });
+  els.variantProbSlider.addEventListener("change", () => {
+    const page = getActivePage();
+    if (isStyleLockedForPage(page) || !getEffectiveVariantMeta(page).hasVariants) return;
+    onPagePropertyEdited("style", page, 0);
   });
 }
 if (els.variantProbPresets) {
@@ -7665,7 +7687,12 @@ if (els.randcapsRateSlider) {
     if (isStyleLockedForPage(page)) return;
     page.randCapsRate = Math.max(0, Math.min(100, Number(els.randcapsRateSlider.value || 0)));
     updateAdvanceUI(page);
-    onPagePropertyEdited("style", page, 45);
+    onPagePropertyEdited("style", page, 160);
+  });
+  els.randcapsRateSlider.addEventListener("change", () => {
+    const page = getActivePage();
+    if (isStyleLockedForPage(page)) return;
+    onPagePropertyEdited("style", page, 0);
   });
 }
 if (els.randcapsPresets) {
