@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple, Union
+from typing import AbstractSet, List, Optional, Tuple, Union
 
 
 _MD_SEP_CELL_RE = re.compile(r"^:?-{2,}:?$")
+_OPT_INDENT_TAG_RE = re.compile(r"^[ \t]*(?:\[indent[ \t]+\d+\][ \t]*)*", re.IGNORECASE)
 
 
 @dataclass
@@ -48,7 +49,12 @@ class TableBlock:
         return out
 
 
-DocBlock = Union[TextBlock, TableBlock]
+@dataclass
+class ImageBlock:
+    token: str = ""
+
+
+DocBlock = Union[TextBlock, TableBlock, ImageBlock]
 
 
 def _split_pipe_cells(line: str) -> Optional[List[str]]:
@@ -238,10 +244,13 @@ def _try_consume_tsv_table(lines: List[str], start: int) -> Optional[Tuple[Table
     return _normalize_table(collected, has_sep_after_first=False), idx
 
 
-def _parse_blocks_with_line_ranges(text: str) -> Tuple[List[str], List[Tuple[int, int]], List[Tuple[DocBlock, int, int]]]:
+def _parse_blocks_with_line_ranges(
+    text: str,
+    known_image_tokens: Optional[AbstractSet[str]] = None,
+) -> Tuple[List[str], List[Tuple[int, int]], List[Tuple[DocBlock, int, int]]]:
     """
     Parser internal yang mengembalikan `(raw_lines, line_char_spans, [(block, start_li, end_li), ...])`
-    agar caller dapat mengetahui offset karakter eksak setiap paragraf dan tabel.
+    agar caller dapat mengetahui offset karakter eksak setiap paragraf, tabel, dan gambar sisipan.
     """
     if not text:
         return [], [], []
@@ -267,6 +276,15 @@ def _parse_blocks_with_line_ranges(text: str) -> Tuple[List[str], List[Tuple[int
     i = 0
     n = len(lines)
     while i < n:
+        if known_image_tokens:
+            cand = _OPT_INDENT_TAG_RE.sub("", lines[i]).strip()
+            if cand and cand in known_image_tokens:
+                _flush_text(i)
+                blocks.append((ImageBlock(token=cand), i, i + 1))
+                text_start_li = i + 1
+                i += 1
+                continue
+
         res = _try_consume_pipe_table(lines, i)
         if res is None:
             res = _try_consume_tsv_table(lines, i)
@@ -297,12 +315,15 @@ def parse_document_blocks(text: str) -> List[DocBlock]:
     return [blk for blk, _, _ in items]
 
 
-def parse_document_blocks_with_spans(text: str) -> Tuple[str, List[Tuple[int, int]], List[Tuple[DocBlock, int, int]]]:
+def parse_document_blocks_with_spans(
+    text: str,
+    known_image_tokens: Optional[AbstractSet[str]] = None,
+) -> Tuple[str, List[Tuple[int, int]], List[Tuple[DocBlock, int, int]]]:
     """Kembalikan `(normalized_text, line_char_spans, [(block, start_li, end_li)])`."""
     if not text:
         return "", [], []
     norm_text = text.replace("\r\n", "\n").replace("\r", "\n")
-    _, line_spans, items = _parse_blocks_with_line_ranges(norm_text)
+    _, line_spans, items = _parse_blocks_with_line_ranges(norm_text, known_image_tokens=known_image_tokens)
     return norm_text, line_spans, items
 
 

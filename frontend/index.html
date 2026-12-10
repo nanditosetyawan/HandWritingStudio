@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=69" />
+  <link rel="stylesheet" href="/static/style.css?v=74" />
 </head>
 <body>
   <!-- Splash Loading Screen (Monochrome White & Black) -->
@@ -300,6 +300,19 @@
                 <div class="row-between">
                   <label id="label-text-input" class="field-label" for="text-input">2. Teks <span id="live-label" class="live-label hidden">LIVE REALTIME</span></label>
                   <div class="text-head-actions">
+                    <button
+                      type="button"
+                      id="btn-insert-image-inline"
+                      class="btn-table-chip btn-image-chip"
+                      title="Sisipkan gambar ke baris kursor di kertas (PNG transparan, JPG, WEBP)"
+                    >
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+                        <circle cx="5.6" cy="6" r="1.15" fill="currentColor" stroke="none" />
+                        <path d="M2.5 11.5l3.1-3.1 2.5 2.4 2.1-2 3.3 2.7" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                      <span>+ Gambar</span>
+                    </button>
                     <button
                       type="button"
                       id="btn-open-table-inline"
@@ -914,6 +927,7 @@
           </div>
           <img id="preview-img" class="hidden" alt="Preview" />
           <div id="preview-stack" class="preview-stack hidden" aria-label="Daftar pratinjau halaman"></div>
+          <div id="embed-overlay-layer" class="embed-overlay-layer" aria-label="Kontrol ukuran &amp; rotasi gambar di kertas"></div>
           <div id="loading-overlay" class="loading-overlay hidden" role="status" aria-live="polite">
             <div class="spinner"></div>
             <span id="loading-overlay-text">Mendeteksi kertas &amp; garis...</span>
@@ -1736,6 +1750,14 @@
           </span>
         </div>
         <div class="text-editor-actions">
+          <button type="button" id="btn-insert-image-popup" class="btn-outline btn-icon" title="Sisipkan gambar (PNG transparan, JPG, WEBP) ke baris kursor">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+              <circle cx="5.6" cy="6" r="1.15" fill="currentColor" stroke="none" />
+              <path d="M2.5 11.5l3.1-3.1 2.5 2.4 2.1-2 3.3 2.7" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>+ Gambar</span>
+          </button>
           <button type="button" id="btn-open-table-popup" class="btn-outline btn-icon" title="Tempel atau susun tabel ke posisi kursor">
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
               <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
@@ -2168,7 +2190,14 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=71"></script>
+  <input
+    type="file"
+    id="embed-image-input"
+    accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
+    hidden
+  />
+
+  <script src="/static/app.js?v=75"></script>
   <script src="/static/custom-fonts.js?v=67"></script>
 </body>
 </html>

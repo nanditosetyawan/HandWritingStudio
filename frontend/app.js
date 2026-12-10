@@ -65,6 +65,7 @@ function createBlankPage(defaultStyleName = "casual", sharedFilter = null) {
     lineFlow: 50,
     variantProb: 50,
     tipexStrokes: [],
+    imagePlacements: [],
     _lastRenderedPageIdx: 0,
     chaos: 1.0,
     filter: sharedFilter ? cloneFilter(sharedFilter) : defaultFilterState(),
@@ -109,6 +110,9 @@ const state = {
   draggedPageId: null,
   tipexMode: false,
   tipexWidthMode: "medium",
+  embeddedImages: {},
+  selectedEmbedToken: null,
+  selectedEmbedPageId: null,
 };
 
 function getPageById(pageId) {
@@ -197,6 +201,10 @@ const els = {
   btnLineInc: document.getElementById("btn-line-inc"),
   btnDetect: document.getElementById("btn-detect"),
   textInput: document.getElementById("text-input"),
+  btnInsertImageInline: document.getElementById("btn-insert-image-inline"),
+  btnInsertImagePopup: document.getElementById("btn-insert-image-popup"),
+  embedImageInput: document.getElementById("embed-image-input"),
+  embedOverlayLayer: document.getElementById("embed-overlay-layer"),
   btnOpenTableInline: document.getElementById("btn-open-table-inline"),
   btnOpenTablePopup: document.getElementById("btn-open-table-popup"),
   tableDetectedBar: document.getElementById("table-detected-bar"),
@@ -1631,6 +1639,7 @@ function resetPaperFieldsToBlank(dst, fromCleanSetup = false) {
   dst.paperId = null;
   dst.totalLines = null;
   dst.tipexStrokes = [];
+  dst.imagePlacements = [];
   dst.previews = { result: null, lines: null, paper: null };
   dst.stats = null;
   dst._paperFromSync = false;
@@ -2069,6 +2078,7 @@ function updatePreviewCardContents(card, page, idx) {
       img = document.createElement("img");
       img.className = "preview-card-img";
       img.draggable = false;
+      img.addEventListener("load", () => syncEmbedOverlayBoxes());
       body.appendChild(img);
     }
     img.alt = `Pratinjau halaman ${idx + 1}`;
@@ -2293,6 +2303,7 @@ function scheduleScrollSpy() {
   let dragScroll = null;
   els.previewStage.addEventListener("pointerdown", (e) => {
     if (state.tipexMode) return;
+    if (e.target.closest(".embed-box")) return;
     if (state.pages.length <= 1 || e.button !== 0) return;
     if (e.target.closest("button, input, textarea, select, a")) return;
     scrollSpyTargetPageId = null;
@@ -2332,6 +2343,7 @@ function scheduleScrollSpy() {
   if (typeof ResizeObserver !== "undefined") {
     rightScrollResizeObserver = new ResizeObserver(() => {
       if (state.pages.length > 1) scheduleScrollSpy();
+      syncEmbedOverlayBoxes();
     });
     rightScrollResizeObserver.observe(els.previewStage);
   }
@@ -2340,6 +2352,7 @@ function scheduleScrollSpy() {
 function renderActivePreview() {
   if (state.pages.length > 1) {
     renderPreviewStack();
+    syncEmbedOverlayBoxes();
     return;
   }
   renderPreviewStack();
@@ -2354,6 +2367,7 @@ function renderActivePreview() {
     els.previewImg.classList.add("hidden");
     els.emptyState.classList.remove("hidden");
   }
+  syncEmbedOverlayBoxes();
 }
 
 function syncTabUI() {
@@ -2840,6 +2854,7 @@ function setFile(file) {
   page.paperId = null;
   page.totalLines = null;
   page.tipexStrokes = [];
+  page.imagePlacements = [];
   page.stats = null;
   page.previews = { result: null, lines: null, paper: null };
   page._paperFromSync = false;
@@ -3620,6 +3635,7 @@ function runQueuedLiveRenderForPage(pageId) {
         fd.append("font_scale", String(fs.unit));
         fd.append("line_flow", String(lf.unit));
         fd.append("tipex_strokes", serializeTipexStrokes(cur));
+        fd.append("embed_images", serializeEmbedImagesJson());
         appendFilterParamsFromObj(fd, cur.filter);
         fd.append("start_line", String(clampStartLine(cur.startLine, cur)));
         fd.append("seed", getEffectiveSeedForPage(cur));
@@ -3736,6 +3752,7 @@ function runQueuedLiveRenderForPage(pageId) {
         }
 
         latest.previews.result = `data:image/jpeg;base64,${data.preview_b64}`;
+        latest.imagePlacements = Array.isArray(data.image_placements) ? data.image_placements : [];
         latest.activeTab = "result";
 
         const latestChaos = getEffectiveChaosForPage(latest);
@@ -3757,6 +3774,8 @@ function runQueuedLiveRenderForPage(pageId) {
         const sizeInfo = fsLatest.modified ? ` · Ukuran ${fsLatest.pct}%` : "";
         const tipexCnt = Array.isArray(latest.tipexStrokes) ? latest.tipexStrokes.length : 0;
         const tipexInfo = tipexCnt > 0 ? ` · Tipe-X ${tipexCnt}` : "";
+        const embCnt = Array.isArray(latest.imagePlacements) ? latest.imagePlacements.length : 0;
+        const embInfo = embCnt > 0 ? ` · Gambar ${embCnt}` : "";
         const f = latest.filter;
         const filterInfo =
           f.paperFilter !== "none"
@@ -3767,7 +3786,7 @@ function runQueuedLiveRenderForPage(pageId) {
         latest.stats = {
           linesText: `Baris: ${data.lines_filled} / ${data.lines_detected}`,
           confText: `${(data.paper_method || "cv").toUpperCase()} · ${Math.round(data.paper_confidence * 100)}%`,
-          styleText: `Style: ${state.styleNameById[data.style_used] || data.style_used} · ${data.ink_weight || latest.inkWeight}${sizeInfo} · ${modeLabel}${fatigueInfo}${capsInfo}${flowInfo}${varInfo}${tipexInfo}${filterInfo}`,
+          styleText: `Style: ${state.styleNameById[data.style_used] || data.style_used} · ${data.ink_weight || latest.inkWeight}${sizeInfo} · ${modeLabel}${fatigueInfo}${capsInfo}${flowInfo}${varInfo}${embInfo}${tipexInfo}${filterInfo}`,
         };
 
         handleRenderLiveFlowResult(latest, reqText, reqGen, data);
@@ -3778,6 +3797,7 @@ function runQueuedLiveRenderForPage(pageId) {
           syncStatsBarUI();
         } else {
           renderPreviewStack();
+          syncEmbedOverlayBoxes();
         }
         if (state.leftTab === "more") {
           renderMoreGrid();
@@ -4359,6 +4379,7 @@ async function downloadAsImage() {
         fd.append("font_scale", String(fsSingle.unit));
         fd.append("line_flow", String(lfSingle.unit));
         fd.append("tipex_strokes", serializeTipexStrokes(p));
+        fd.append("embed_images", serializeEmbedImagesJson());
         appendFilterParamsFromObj(fd, p.filter);
         fd.append("paper_mode", p.mode);
         fd.append("crop_paper", p.cropMode === "original" ? "false" : "true");
@@ -4428,6 +4449,7 @@ async function downloadAsImage() {
             font_scale: getEffectiveFontScale(p).unit,
             line_flow: getEffectiveLineFlow(p).unit,
             tipex_strokes: Array.isArray(p.tipexStrokes) ? p.tipexStrokes : [],
+            embed_images: getEmbedImagesPayloadList(),
             paper_mode: p.mode,
             crop_paper: p.cropMode !== "original",
             start_line: clampStartLine(p.startLine, p),
@@ -8249,6 +8271,18 @@ document.addEventListener("keydown", (e) => {
       closeDownloadModal();
     } else if (state.tipexMode) {
       setTipexMode(false);
+    } else if (state.selectedEmbedToken) {
+      selectEmbeddedImage(null);
+    }
+  } else if ((e.key === "Delete" || e.key === "Backspace") && state.selectedEmbedToken) {
+    const tag = document.activeElement && document.activeElement.tagName;
+    const isEditable =
+      tag === "INPUT" ||
+      tag === "TEXTAREA" ||
+      (document.activeElement && document.activeElement.isContentEditable);
+    if (!isEditable) {
+      e.preventDefault();
+      removeEmbeddedImageFromPage(state.selectedEmbedPageId || state.activePageId, state.selectedEmbedToken);
     }
   } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
     const tag = document.activeElement && document.activeElement.tagName;
@@ -8655,6 +8689,608 @@ function clearTipexStrokes(pageId = null) {
   window.addEventListener("blur", cancelAllTipexSessions);
 })();
 
+// ── Inline Embedded Image Controller (+ Gambar, [namafile], 4-Corner Resize, Move X, Rotate) ──
+
+const EMBED_ALLOWED_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+  "image/bmp",
+]);
+const EMBED_ALLOWED_EXT_RE = /\.(png|jpe?g|webp|gif|bmp)$/i;
+const EMBED_MAX_BYTES = 25 * 1024 * 1024;
+
+let embedUploadSource = "inline";
+let embedUploadPageId = null;
+let embedUploadSelStart = null;
+let embedUploadSelEnd = null;
+let embedActiveDrag = null;
+
+function getEmbedImagesPayloadList() {
+  const map = state.embeddedImages || {};
+  const list = [];
+  Object.values(map).forEach((item) => {
+    if (!item || !item.token || !item.imageId) return;
+    list.push({
+      token: item.token,
+      image_id: item.imageId,
+      x_offset: Number.isFinite(item.xOffset) ? item.xOffset : 0.5,
+      width_ratio: Number.isFinite(item.widthRatio) ? item.widthRatio : 0.42,
+      height_ratio: Number.isFinite(item.heightRatio) ? item.heightRatio : 0.0,
+      rotation: Number.isFinite(item.rotation) ? item.rotation : 0.0,
+    });
+  });
+  return list;
+}
+
+function serializeEmbedImagesJson() {
+  const list = getEmbedImagesPayloadList();
+  return list.length ? JSON.stringify(list) : "[]";
+}
+
+function buildUniqueEmbedToken(rawFileName) {
+  const base = String(rawFileName || "gambar.png")
+    .replace(/[\[\]\r\n\t<>:"/\\|?*]+/g, "_")
+    .trim() || "gambar.png";
+  const first = `[${base}]`;
+  if (!state.embeddedImages[first]) return first;
+  const dotIdx = base.lastIndexOf(".");
+  const stem = dotIdx > 0 ? base.slice(0, dotIdx) : base;
+  const ext = dotIdx > 0 ? base.slice(dotIdx) : "";
+  for (let n = 2; n <= 99; n++) {
+    const cand = `[${stem} (${n})${ext}]`;
+    if (!state.embeddedImages[cand]) return cand;
+  }
+  return `[${stem}_${Date.now()}${ext}]`;
+}
+
+function verifyFileDecodesAsImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      if (img.naturalWidth >= 2 && img.naturalHeight >= 2) {
+        resolve({ url, width: img.naturalWidth, height: img.naturalHeight });
+      } else {
+        URL.revokeObjectURL(url);
+        reject(new Error("Dimensi gambar tidak valid."));
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("File rusak atau bukan gambar yang valid."));
+    };
+    img.src = url;
+  });
+}
+
+function selectEmbeddedImage(token, pageId = null) {
+  state.selectedEmbedToken = token || null;
+  state.selectedEmbedPageId = token ? (pageId || state.activePageId) : null;
+  syncEmbedOverlayBoxes();
+}
+
+function removeEmbeddedImageFromPage(pageId, token) {
+  const page = getPageById(pageId || state.activePageId);
+  if (!page || !token) return;
+  const lines = String(page.text || "").replace(/\r\n/g, "\n").split("\n");
+  let removed = false;
+  const nextLines = [];
+  for (const ln of lines) {
+    const stripped = ln.replace(/^[ \t]*(?:\[indent[ \t]+\d+\][ \t]*)*/i, "").trim();
+    if (!removed && stripped === token) {
+      removed = true;
+      continue;
+    }
+    nextLines.push(ln);
+  }
+  if (!removed) return;
+  const nextText = nextLines.join("\n");
+  selectEmbeddedImage(null);
+  if (page.id === state.activePageId) {
+    handleTextChange(nextText, isTextEditorOpen() ? "popup" : "inline");
+  } else {
+    page.text = nextText;
+    page._renderGen = (page._renderGen || 0) + 1;
+    if (page.paperId) triggerLiveRenderForPage(page.id, 0);
+  }
+}
+
+function getPreviewImgElementForPage(page) {
+  if (!page) return null;
+  if (state.pages.length <= 1) {
+    if (page.id === state.activePageId && els.previewImg && !els.previewImg.classList.contains("hidden")) {
+      return els.previewImg;
+    }
+    return null;
+  }
+  if (!els.previewStack) return null;
+  const card = els.previewStack.querySelector(`.preview-page-card[data-page-id="${page.id}"]`);
+  return card ? card.querySelector("img.preview-card-img") : null;
+}
+
+function syncEmbedOverlayBoxes() {
+  if (!els.embedOverlayLayer || !els.previewStage) return;
+  if (embedActiveDrag) return;
+
+  const stageRect = els.previewStage.getBoundingClientRect();
+  if (stageRect.width <= 0 || stageRect.height <= 0) {
+    els.embedOverlayLayer.innerHTML = "";
+    return;
+  }
+  const scrollL = els.previewStage.scrollLeft || 0;
+  const scrollT = els.previewStage.scrollTop || 0;
+
+  const targetPages = state.pages.length > 1 ? state.pages : [getActivePage()];
+  const frag = document.createDocumentFragment();
+  let stillHasSelected = false;
+
+  targetPages.forEach((page) => {
+    if (!page || page.activeTab !== "result") return;
+    const placements = Array.isArray(page.imagePlacements) ? page.imagePlacements : [];
+    if (!placements.length) return;
+    const imgEl = getPreviewImgElementForPage(page);
+    if (!imgEl) return;
+    const imgRect = imgEl.getBoundingClientRect();
+    if (imgRect.width < 20 || imgRect.height < 20) return;
+
+    const imgOffX = imgRect.left - stageRect.left + scrollL;
+    const imgOffY = imgRect.top - stageRect.top + scrollT;
+
+    placements.forEach((pl) => {
+      const asset = state.embeddedImages[pl.token];
+      const isSelected =
+        state.selectedEmbedToken === pl.token &&
+        (!state.selectedEmbedPageId || state.selectedEmbedPageId === page.id);
+      if (isSelected) stillHasSelected = true;
+
+      const cxPx = imgOffX + pl.cx * imgRect.width;
+      const cyPx = imgOffY + pl.cy * imgRect.height;
+      const wPx = Math.max(18, pl.w * imgRect.width);
+      const hPx = Math.max(18, pl.h * imgRect.height);
+      const rotDeg = Number(pl.rotation || 0);
+
+      const box = document.createElement("div");
+      box.className = `embed-box${isSelected ? " is-selected" : ""}`;
+      box.dataset.token = pl.token;
+      box.dataset.pageId = page.id;
+      box.style.left = `${cxPx.toFixed(1)}px`;
+      box.style.top = `${cyPx.toFixed(1)}px`;
+      box.style.width = `${wPx.toFixed(1)}px`;
+      box.style.height = `${hPx.toFixed(1)}px`;
+      box.style.transform = `translate(-50%, -50%) rotate(${rotDeg.toFixed(2)}deg)`;
+      box.title = `${pl.token} · Geser kanan/kiri, tarik 4 sudut untuk ubah ukuran, atau putar`;
+
+      // Ghost image untuk pratinjau mulus 60fps saat sedang drag/resize/putar
+      if (asset && asset.previewUrl) {
+        const ghost = document.createElement("img");
+        ghost.className = "embed-drag-ghost";
+        ghost.src = asset.previewUrl;
+        ghost.alt = "";
+        ghost.draggable = false;
+        box.appendChild(ghost);
+      }
+
+      const hoverTag = document.createElement("span");
+      hoverTag.className = "embed-hover-tag";
+      hoverTag.textContent = (asset && asset.fileName) || pl.token.slice(1, -1);
+      box.appendChild(hoverTag);
+
+      // 4 corner resize handles
+      ["nw", "ne", "sw", "se"].forEach((corner) => {
+        const hEl = document.createElement("span");
+        hEl.className = `embed-handle h-${corner}`;
+        hEl.dataset.embedHandle = corner;
+        hEl.title = "Tarik sudut untuk ubah ukuran gambar";
+        box.appendChild(hEl);
+      });
+
+      // Top rotate handle
+      const stem = document.createElement("span");
+      stem.className = "embed-rotate-stem";
+      box.appendChild(stem);
+
+      const rotBtn = document.createElement("button");
+      rotBtn.type = "button";
+      rotBtn.className = "embed-rotate-handle";
+      rotBtn.dataset.embedRotate = "1";
+      rotBtn.title = "Tarik untuk memutar gambar";
+      rotBtn.setAttribute("aria-label", "Putar gambar");
+      rotBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.35-3.42"/><polyline points="13 2.5 13 5.2 10.3 5.2"/></svg>`;
+      box.appendChild(rotBtn);
+
+      // Bottom HUD pill (counter-rotated so text always reads upright)
+      const hud = document.createElement("div");
+      hud.className = "embed-hud";
+      hud.style.transform = `translateX(-50%) rotate(${(-rotDeg).toFixed(2)}deg)`;
+
+      const meta = document.createElement("span");
+      meta.className = "embed-hud-meta";
+      const roundedDeg = Math.round(rotDeg);
+      meta.textContent = `${pl.lines_consumed} baris${roundedDeg !== 0 ? ` · ${roundedDeg}°` : ""}`;
+      hud.appendChild(meta);
+
+      if (Math.abs(rotDeg) >= 0.5) {
+        const resetBtn = document.createElement("button");
+        resetBtn.type = "button";
+        resetBtn.className = "embed-hud-btn";
+        resetBtn.dataset.embedResetRot = "1";
+        resetBtn.textContent = "0°";
+        resetBtn.title = "Luruskan sudut rotasi ke 0°";
+        hud.appendChild(resetBtn);
+      }
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "embed-hud-btn embed-hud-btn--danger";
+      delBtn.dataset.embedDelete = "1";
+      delBtn.textContent = "Hapus";
+      delBtn.title = "Hapus gambar ini dari kertas & editor";
+      hud.appendChild(delBtn);
+
+      box.appendChild(hud);
+      frag.appendChild(box);
+    });
+  });
+
+  if (state.selectedEmbedToken && !stillHasSelected) {
+    state.selectedEmbedToken = null;
+    state.selectedEmbedPageId = null;
+  }
+
+  els.embedOverlayLayer.innerHTML = "";
+  els.embedOverlayLayer.appendChild(frag);
+}
+
+(function setupEmbeddedImageController() {
+  function openEmbedPicker(source) {
+    const page = getActivePage();
+    if (!page || (!page.file && !page.paperId)) {
+      showError("Unggah foto kertas terlebih dahulu sebelum menyisipkan gambar.");
+      return;
+    }
+    if (state.tipexMode) setTipexMode(false);
+    const refEl = source === "popup" ? els.textEditorTextarea : els.textInput;
+    embedUploadSource = source;
+    embedUploadPageId = page.id;
+    embedUploadSelStart = refEl && Number.isFinite(refEl.selectionStart) ? refEl.selectionStart : (page.text || "").length;
+    embedUploadSelEnd = refEl && Number.isFinite(refEl.selectionEnd) ? refEl.selectionEnd : embedUploadSelStart;
+    if (els.embedImageInput) {
+      els.embedImageInput.value = "";
+      els.embedImageInput.click();
+    }
+  }
+
+  if (els.btnInsertImageInline) {
+    els.btnInsertImageInline.addEventListener("mousedown", (e) => e.preventDefault());
+    els.btnInsertImageInline.addEventListener("click", () => openEmbedPicker("inline"));
+  }
+  if (els.btnInsertImagePopup) {
+    els.btnInsertImagePopup.addEventListener("mousedown", (e) => e.preventDefault());
+    els.btnInsertImagePopup.addEventListener("click", () => openEmbedPicker("popup"));
+  }
+
+  if (els.embedImageInput) {
+    els.embedImageInput.addEventListener("change", async () => {
+      const file = els.embedImageInput.files && els.embedImageInput.files[0];
+      els.embedImageInput.value = "";
+      if (!file) return;
+
+      // Pengaman ketat sisi klien: hanya gambar raster sah (tolak PDF, DOC, TXT, SVG, dll.)
+      const mime = String(file.type || "").toLowerCase();
+      const name = String(file.name || "");
+      const mimeOk = mime ? EMBED_ALLOWED_MIMES.has(mime) : EMBED_ALLOWED_EXT_RE.test(name);
+      const extOk = EMBED_ALLOWED_EXT_RE.test(name) || EMBED_ALLOWED_MIMES.has(mime);
+      if (!mimeOk || !extOk || mime.includes("svg") || /\.svg$/i.test(name)) {
+        showError("Hanya file gambar (PNG, JPG, WEBP, GIF, BMP) yang dapat dimasukkan ke kertas.");
+        return;
+      }
+      if (file.size > EMBED_MAX_BYTES) {
+        showError("Ukuran gambar maksimal 25 MB.");
+        return;
+      }
+
+      let decoded;
+      try {
+        decoded = await verifyFileDecodesAsImage(file);
+      } catch (err) {
+        showError(err.message || "File bukan gambar yang valid.");
+        return;
+      }
+
+      const btnRef = embedUploadSource === "popup" ? els.btnInsertImagePopup : els.btnInsertImageInline;
+      setButtonLoading(btnRef, true, "Mengunggah...");
+      try {
+        const fd = new FormData();
+        fd.append("file", file);
+        const res = await fetch("/api/embed-images/upload", { method: "POST", body: fd });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          URL.revokeObjectURL(decoded.url);
+          throw new Error(data.detail || "Gagal mengunggah gambar.");
+        }
+
+        const token = buildUniqueEmbedToken(data.file_name || file.name);
+        state.embeddedImages[token] = {
+          token,
+          imageId: data.image_id,
+          fileName: data.file_name || file.name,
+          naturalW: data.width || decoded.width,
+          naturalH: data.height || decoded.height,
+          hasTransparency: Boolean(data.has_transparency),
+          previewUrl: decoded.url,
+          xOffset: 0.5,
+          widthRatio: Number.isFinite(data.default_width_ratio) ? data.default_width_ratio : 0.42,
+          heightRatio: 0.0,
+          rotation: 0.0,
+        };
+
+        // Pastikan halaman target aktif & sisipkan [namafile] tepat di baris kursor
+        const targetPage = getPageById(embedUploadPageId) || getActivePage();
+        if (targetPage && targetPage.id !== state.activePageId) {
+          selectPage(targetPage.id, { scrollRight: false });
+        }
+        const targetEl = embedUploadSource === "popup" && isTextEditorOpen() ? els.textEditorTextarea : els.textInput;
+        const cur = (targetEl && targetEl.value) || "";
+        const s = Math.max(0, Math.min(cur.length, embedUploadSelStart !== null ? embedUploadSelStart : cur.length));
+        const e = Math.max(s, Math.min(cur.length, embedUploadSelEnd !== null ? embedUploadSelEnd : s));
+
+        const before = cur.slice(0, s);
+        const after = cur.slice(e);
+        const lineStartIdx = before.lastIndexOf("\n") + 1;
+        const textBeforeOnLine = before.slice(lineStartIdx).replace(/^[ \t]*(?:\[indent[ \t]+\d+\][ \t]*)*/i, "").trim();
+        const nextNlIdx = after.indexOf("\n");
+        const textAfterOnLine = (nextNlIdx === -1 ? after : after.slice(0, nextNlIdx)).trim();
+
+        const leadNl = textBeforeOnLine.length > 0 ? "\n" : "";
+        const trailNl = after.length === 0 ? "\n" : textAfterOnLine.length > 0 ? "\n" : after.startsWith("\n") ? "" : "\n";
+        const snippet = `${leadNl}${token}${trailNl}`;
+
+        state.selectedEmbedToken = token;
+        state.selectedEmbedPageId = targetPage ? targetPage.id : state.activePageId;
+
+        if (targetEl) {
+          try {
+            targetEl.setSelectionRange(s, e);
+          } catch {
+            /* ignore */
+          }
+          insertTextAtCursor(targetEl, snippet, embedUploadSource === "popup" && isTextEditorOpen() ? "popup" : "inline");
+          targetEl.focus();
+        }
+      } catch (err) {
+        showError(err.message || "Gagal menyisipkan gambar.");
+      } finally {
+        setButtonLoading(btnRef, false);
+        if (btnRef) btnRef.disabled = false;
+      }
+    });
+  }
+
+  // Re-sync overlay saat gambar preview selesai load / scroll / resize
+  if (els.previewImg) {
+    els.previewImg.addEventListener("load", () => syncEmbedOverlayBoxes());
+  }
+  window.addEventListener("resize", () => syncEmbedOverlayBoxes());
+
+  // Klik di luar gambar preview -> batal pilih box transform (biarkan tetap terpilih saat menutup modal Editor Teks)
+  document.addEventListener("pointerdown", (e) => {
+    if (!state.selectedEmbedToken) return;
+    if (e.target.closest(".embed-box, #text-editor-modal")) return;
+    selectEmbeddedImage(null);
+  });
+
+  if (!els.embedOverlayLayer) return;
+
+  els.embedOverlayLayer.addEventListener("pointerdown", (e) => {
+    if (state.tipexMode) return;
+    const box = e.target.closest(".embed-box");
+    if (!box) return;
+    const token = box.dataset.token;
+    const pageId = box.dataset.pageId;
+    const page = getPageById(pageId);
+    const asset = state.embeddedImages[token];
+    if (!page || !asset) return;
+
+    // Tombol cepat pada HUD (Reset 0° / Hapus)
+    if (e.target.closest("[data-embed-reset-rot]")) {
+      e.preventDefault();
+      e.stopPropagation();
+      asset.rotation = 0;
+      triggerLiveRenderForPage(page.id, 0);
+      return;
+    }
+    if (e.target.closest("[data-embed-delete]")) {
+      e.preventDefault();
+      e.stopPropagation();
+      removeEmbeddedImageFromPage(page.id, token);
+      return;
+    }
+
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const placement = (page.imagePlacements || []).find((p) => p.token === token);
+    const imgEl = getPreviewImgElementForPage(page);
+    if (!placement || !imgEl) return;
+
+    const imgRect = imgEl.getBoundingClientRect();
+    const stageRect = els.previewStage.getBoundingClientRect();
+    const scrollL = els.previewStage.scrollLeft || 0;
+    const scrollT = els.previewStage.scrollTop || 0;
+    const imgOffX = imgRect.left - stageRect.left + scrollL;
+    const imgOffY = imgRect.top - stageRect.top + scrollT;
+
+    // Aktifkan seleksi langsung pada DOM box ini (tanpa rebuild DOM di tengah drag)
+    state.selectedEmbedToken = token;
+    state.selectedEmbedPageId = page.id;
+    els.embedOverlayLayer.querySelectorAll(".embed-box").forEach((b) => {
+      b.classList.toggle("is-selected", b === box);
+    });
+
+    const handleCorner = e.target.closest("[data-embed-handle]")?.dataset.embedHandle || null;
+    const isRotate = Boolean(e.target.closest("[data-embed-rotate]"));
+    const mode = isRotate ? "rotate" : handleCorner ? "resize" : "move";
+
+    const boxLeft = parseFloat(box.style.left) || 0;
+    const boxTop = parseFloat(box.style.top) || 0;
+    const boxW = parseFloat(box.style.width) || 40;
+    const boxH = parseFloat(box.style.height) || 40;
+    const startRot = Number(asset.rotation || 0);
+    const lineSpanPx = Math.max(20, (placement.x_max - placement.x_min) * imgRect.width);
+    const xMinStagePx = imgOffX + placement.x_min * imgRect.width;
+    const yTopStagePx = imgOffY + placement.y_top * imgRect.height;
+
+    const cxScreen = stageRect.left - scrollL + boxLeft;
+    const cyScreen = stageRect.top - scrollT + boxTop;
+    const startRad = (startRot * Math.PI) / 180;
+    const startDx = e.clientX - cxScreen;
+    const startDy = e.clientY - cyScreen;
+    const startLocalX = startDx * Math.cos(-startRad) - startDy * Math.sin(-startRad);
+    const startLocalY = startDx * Math.sin(-startRad) + startDy * Math.cos(-startRad);
+
+    embedActiveDrag = {
+      pointerId: e.pointerId,
+      mode,
+      corner: handleCorner,
+      box,
+      pageId: page.id,
+      token,
+      asset,
+      placement,
+      imgRect,
+      stageRect,
+      scrollL,
+      scrollT,
+      lineSpanPx,
+      xMinStagePx,
+      yTopStagePx,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startBoxLeft: boxLeft,
+      startBoxTop: boxTop,
+      startBoxW: boxW,
+      startBoxH: boxH,
+      aspect: boxH / Math.max(boxW, 1),
+      startXOffset: Number.isFinite(asset.xOffset) ? asset.xOffset : 0.5,
+      startWidthRatio: Number.isFinite(asset.widthRatio) ? asset.widthRatio : 0.42,
+      startRot,
+      startLocalAbsX: Math.max(12, Math.abs(startLocalX)),
+      startLocalAbsY: Math.max(12, Math.abs(startLocalY)),
+      nextXOffset: Number.isFinite(asset.xOffset) ? asset.xOffset : 0.5,
+      nextWidthRatio: Number.isFinite(asset.widthRatio) ? asset.widthRatio : 0.42,
+      nextRot: startRot,
+      moved: false,
+    };
+  });
+
+  window.addEventListener("pointermove", (e) => {
+    if (!embedActiveDrag || e.pointerId !== embedActiveDrag.pointerId) return;
+    const d = embedActiveDrag;
+    const dx = e.clientX - d.startClientX;
+    const dy = e.clientY - d.startClientY;
+    if (!d.moved && Math.hypot(dx, dy) > 3) {
+      d.moved = true;
+      d.box.classList.add("is-dragging");
+    }
+    if (!d.moved) return;
+
+    const hudMeta = d.box.querySelector(".embed-hud-meta");
+    const hudEl = d.box.querySelector(".embed-hud");
+
+    if (d.mode === "move") {
+      // Geser KANAN–KIRI saja (vertikal tetap di baris editor; Enter di editor untuk turun)
+      const rad = (d.startRot * Math.PI) / 180;
+      const rotW = d.startBoxW * Math.abs(Math.cos(rad)) + d.startBoxH * Math.abs(Math.sin(rad));
+      const availX = Math.max(1, d.lineSpanPx - rotW);
+      const nextXOff = Math.max(0, Math.min(1, d.startXOffset + dx / availX));
+      d.nextXOffset = Math.round(nextXOff * 10000) / 10000;
+      const newLeft = d.xMinStagePx + nextXOff * Math.max(0, d.lineSpanPx - rotW) + rotW * 0.5;
+      d.box.style.left = `${newLeft.toFixed(1)}px`;
+      if (hudMeta) {
+        hudMeta.textContent = `Geser X ${Math.round(nextXOff * 100)}% · Enter utk turun`;
+      }
+    } else if (d.mode === "resize") {
+      // Tarik 4 sudut secara proporsional (jaga puncak atas tetap di baris editor)
+      const cxScreen = d.stageRect.left - d.scrollL + d.startBoxLeft;
+      const cyScreen = d.stageRect.top - d.scrollT + d.startBoxTop;
+      const rad = (d.startRot * Math.PI) / 180;
+      const vx = e.clientX - cxScreen;
+      const vy = e.clientY - cyScreen;
+      const lx = vx * Math.cos(-rad) - vy * Math.sin(-rad);
+      const ly = vx * Math.sin(-rad) + vy * Math.cos(-rad);
+
+      const signX = d.corner === "nw" || d.corner === "sw" ? -1 : 1;
+      const signY = d.corner === "nw" || d.corner === "ne" ? -1 : 1;
+      const projX = (lx * signX) / d.startLocalAbsX;
+      const projY = (ly * signY) / d.startLocalAbsY;
+      const rawScale = Math.max(0.2, Math.max(projX, projY));
+      const nextWR = Math.max(0.08, Math.min(0.96, d.startWidthRatio * rawScale));
+      d.nextWidthRatio = Math.round(nextWR * 10000) / 10000;
+
+      const scaleApplied = nextWR / Math.max(d.startWidthRatio, 0.01);
+      const newW = Math.max(18, d.startBoxW * scaleApplied);
+      const newH = Math.max(18, d.startBoxH * scaleApplied);
+      const rotW = newW * Math.abs(Math.cos(rad)) + newH * Math.abs(Math.sin(rad));
+      const rotH = newW * Math.abs(Math.sin(rad)) + newH * Math.abs(Math.cos(rad));
+      const newLeft = d.xMinStagePx + d.startXOffset * Math.max(0, d.lineSpanPx - rotW) + rotW * 0.5;
+      const newTop = d.yTopStagePx + rotH * 0.5;
+
+      d.box.style.width = `${newW.toFixed(1)}px`;
+      d.box.style.height = `${newH.toFixed(1)}px`;
+      d.box.style.left = `${newLeft.toFixed(1)}px`;
+      d.box.style.top = `${newTop.toFixed(1)}px`;
+      if (hudMeta) {
+        const estLines = Math.max(1, Math.ceil((d.placement.lines_consumed || 3) * scaleApplied));
+        hudMeta.textContent = `~${estLines} baris · ${Math.round(nextWR * 100)}%`;
+      }
+    } else if (d.mode === "rotate") {
+      const cxScreen = d.stageRect.left - d.scrollL + d.startBoxLeft;
+      const cyScreen = d.stageRect.top - d.scrollT + d.startBoxTop;
+      let deg = (Math.atan2(e.clientY - cyScreen, e.clientX - cxScreen) * 180) / Math.PI + 90;
+      while (deg > 180) deg -= 360;
+      while (deg < -180) deg += 360;
+      if (!e.altKey) {
+        for (const snap of [0, 90, -90, 180, -180]) {
+          if (Math.abs(deg - snap) <= 2.5) {
+            deg = snap === -180 ? 180 : snap;
+            break;
+          }
+        }
+      }
+      d.nextRot = Math.round(deg * 10) / 10;
+      d.box.style.transform = `translate(-50%, -50%) rotate(${d.nextRot.toFixed(1)}deg)`;
+      if (hudEl) {
+        hudEl.style.transform = `translateX(-50%) rotate(${(-d.nextRot).toFixed(1)}deg)`;
+      }
+      if (hudMeta) {
+        hudMeta.textContent = `Putar ${Math.round(d.nextRot)}°`;
+      }
+    }
+  });
+
+  const finishEmbedDrag = (e) => {
+    if (!embedActiveDrag || e.pointerId !== embedActiveDrag.pointerId) return;
+    const d = embedActiveDrag;
+    embedActiveDrag = null;
+    d.box.classList.remove("is-dragging");
+
+    if (d.moved && e.type !== "pointercancel") {
+      d.asset.xOffset = d.nextXOffset;
+      d.asset.widthRatio = d.nextWidthRatio;
+      d.asset.rotation = d.nextRot;
+      triggerLiveRenderForPage(d.pageId, 0);
+    } else {
+      syncEmbedOverlayBoxes();
+    }
+  };
+  window.addEventListener("pointerup", finishEmbedDrag);
+  window.addEventListener("pointercancel", finishEmbedDrag);
+})();
+
 async function handleDeletedCustomStyle(styleId) {
   const affectedPages = state.pages.filter((p) => p.styleName === styleId);
   await loadStyles();
@@ -8682,6 +9318,9 @@ window.HWApp = {
   undoTipexStroke,
   clearTipexStrokes,
   updateTipexUI,
+  selectEmbeddedImage,
+  syncEmbedOverlayBoxes,
+  removeEmbeddedImageFromPage,
   showError,
   getRenderQueueMetrics: () => ({
     maxConcurrent: liveRenderMetrics.maxConcurrent,

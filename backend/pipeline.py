@@ -18,6 +18,7 @@ from PIL import Image
 from paper_detector import detect_paper, PaperDetectionResult
 from paper_filter import apply_paper_filter, VALID_FILTERS, _safe_unit
 from tipex_renderer import apply_tipex_to_paper, normalize_tipex_strokes
+from embed_image_store import normalize_embed_images
 from line_detector import detect_lines, annotate_lines, LineRegion
 from style_manager import load_style
 from variation_injector import pick_filtered_seed
@@ -391,6 +392,7 @@ def _get_or_render_canonical_split(
     variant_prob: float = 0.0,
     font_scale: float = 1.0,
     line_flow: float = 0.5,
+    embed_images: tuple = (),
     cancel_check: Optional[Callable[[], bool]] = None,
 ) -> TextRenderSplit:
     """
@@ -408,8 +410,14 @@ def _get_or_render_canonical_split(
     eff_var_prob = round(_safe_unit(variant_prob, 0.0, 1.0, 0.0), 4)
     eff_font_scale = round(_safe_unit(font_scale, 0.65, 1.35, 1.0), 4)
     eff_line_flow = round(_safe_unit(line_flow, 0.0, 1.0, 0.5), 4)
+    eff_embeds = tuple(embed_images) if embed_images else ()
     line_regions = cached["line_regions"]
     avail_total = max(0, len(line_regions) - max(0, eff_start - 1))
+    base_pil_ref = cached.get("warped_pil")
+    if base_pil_ref is None:
+        base_pil_ref = _cv2_to_pil(cached["warped"])
+        cached["warped_pil"] = base_pil_ref
+    paper_size = base_pil_ref.size
     render_key = (
         safe_text,
         style_name,
@@ -427,6 +435,7 @@ def _get_or_render_canonical_split(
         eff_var_prob,
         eff_font_scale,
         eff_line_flow,
+        eff_embeds,
     )
     split_cache_key = (id(cached), render_key)
     with _CACHE_LOCK:
@@ -457,6 +466,8 @@ def _get_or_render_canonical_split(
             variant_prob=eff_var_prob,
             font_scale=eff_font_scale,
             line_flow=eff_line_flow,
+            embed_images=eff_embeds,
+            paper_size=paper_size,
             cancel_check=cancel_check,
         )
     else:
@@ -475,6 +486,8 @@ def _get_or_render_canonical_split(
                 overflow_joiner=" ",
                 lines_available=split_res.lines_available,
                 overflow_cont_indent=0.0,
+                embedded_layers=split_res.embedded_layers,
+                image_placements=split_res.image_placements,
             )
             _LIVE_SPLIT_CACHE.move_to_end(fitted_key)
             rejoined_text = _join_adjacent_page_texts(
@@ -539,13 +552,14 @@ def _compose_page_with_tipex_and_filter(
     brightness: float,
     shadows: float,
     saturation: float,
+    embedded_layers: Optional[list] = None,
 ) -> Image.Image:
     """
     Alur komposisi fisik realistis (preview == export 100%):
       1. Kertas asli (warped_pil)
       2. Tempel pita Tipe-X kertas di atas permukaan kertas (menutup garis buku di bawah kata)
-      3. Tempel tinta tulisan tangan DI ATAS kertas + Tipe-X (kata di atas Tipe-X tetap jelas)
-      4. Terapkan tab Filter ke KESELURUHAN komposisi (kertas + Tipe-X + tinta menyatu alami)
+      3. Tempel gambar sisipan RGBA transparan + tinta tulisan tangan DI ATAS kertas + Tipe-X
+      4. Terapkan tab Filter ke KESELURUHAN komposisi (kertas + Tipe-X + gambar + tinta menyatu alami)
     """
     base_pil = cached.get("warped_pil")
     if base_pil is None:
@@ -553,7 +567,7 @@ def _compose_page_with_tipex_and_filter(
         cached["warped_pil"] = base_pil
 
     paper_layer = apply_tipex_to_paper(base_pil, tipex_strokes) if tipex_strokes else base_pil
-    composited_rgb = _build_composited_image(paper_layer, rendered_lines)
+    composited_rgb = _build_composited_image(paper_layer, rendered_lines, embedded_layers=embedded_layers)
     filtered_rgb = apply_paper_filter(
         composited_rgb,
         filter_name=filter_name,
@@ -594,6 +608,7 @@ def render_live(
     font_scale: float = 1.0,
     line_flow: float = 0.5,
     tipex_strokes: Any = None,
+    embed_images: Any = None,
     cancel_check: Optional[Callable[[], bool]] = None,
 ) -> dict:
     """Render live cepat menggunakan kanvas kanonik & cache baris tulisan (preview == export)."""
@@ -619,6 +634,7 @@ def render_live(
     eff_font_scale = _safe_unit(font_scale, 0.65, 1.35, 1.0)
     eff_line_flow = _safe_unit(line_flow, 0.0, 1.0, 0.5)
     eff_tipex = normalize_tipex_strokes(tipex_strokes)
+    eff_embeds = normalize_embed_images(embed_images)
     eff_filter = paper_filter if paper_filter in VALID_FILTERS else "none"
     eff_border = table_border if table_border in VALID_TABLE_BORDERS else "grid"
     eff_opacity = _safe_unit(filter_opacity, 0.0, 1.0, 1.0)
@@ -645,10 +661,13 @@ def render_live(
         variant_prob=eff_var_prob,
         font_scale=eff_font_scale,
         line_flow=eff_line_flow,
+        embed_images=eff_embeds,
         cancel_check=cancel_check,
     )
 
     rendered_lines = split_res.rendered_lines
+    embedded_layers = list(getattr(split_res, "embedded_layers", []) or [])
+    image_placements = list(getattr(split_res, "image_placements", []) or [])
     fitted_text = split_res.fitted_text
     overflow_text = split_res.overflow_text
     overflow_joiner = split_res.overflow_joiner
@@ -658,7 +677,8 @@ def render_live(
 
     # Optimasi anti double-render: bila seluruh baris kertas sudah penuh (lines_filled >= lines_available)
     # dan teks halaman berikutnya wajib mulai di baris baru (\n, tabel, atau bullet), mustahil menarik konten -> skip!
-    lines_filled_now = _count_rendered_lines(rendered_lines)
+    embed_lines_used = sum(int(p.get("lines_consumed", 0)) for p in image_placements)
+    lines_filled_now = _count_rendered_lines(rendered_lines) + embed_lines_used
     next_norm_probe = (next_text or "").replace("\r\n", "\n").replace("\r", "\n").lstrip()
     starts_new_line_next = (
         next_joiner == "\n"
@@ -698,6 +718,7 @@ def render_live(
                 variant_prob=eff_var_prob,
                 font_scale=eff_font_scale,
                 line_flow=eff_line_flow,
+                embed_images=eff_embeds,
                 cancel_check=cancel_check,
             )
             cur_norm_r = (text or "").replace("\r\n", "\n").rstrip()
@@ -709,6 +730,8 @@ def render_live(
             )
             if actually_pulled:
                 rendered_lines = pull_res.rendered_lines
+                embedded_layers = list(getattr(pull_res, "embedded_layers", []) or [])
+                image_placements = list(getattr(pull_res, "image_placements", []) or [])
                 fitted_text = pull_res.fitted_text
                 overflow_joiner = pull_res.overflow_joiner
                 overflow_cont_indent = float(getattr(pull_res, "overflow_cont_indent", 0.0) or 0.0)
@@ -732,13 +755,15 @@ def render_live(
         brightness=eff_brightness,
         shadows=eff_shadows,
         saturation=eff_saturation,
+        embedded_layers=embedded_layers,
     )
     preview_b64 = encode_preview_b64(final_rgb, max_size=2000)
+    final_embed_lines = sum(int(p.get("lines_consumed", 0)) for p in image_placements)
     return {
         "preview_b64": preview_b64,
         "lines_detected": len(line_regions),
         "lines_available": split_res.lines_available,
-        "lines_filled": _count_rendered_lines(rendered_lines),
+        "lines_filled": min(len(line_regions), _count_rendered_lines(rendered_lines) + final_embed_lines),
         "start_line": eff_start,
         "fitted_text": fitted_text,
         "overflow_text": overflow_text,
@@ -760,6 +785,7 @@ def render_live(
         "font_scale": eff_font_scale,
         "line_flow": eff_line_flow,
         "tipex_count": len(eff_tipex),
+        "image_placements": image_placements,
         "paper_filter": eff_filter,
         "filter_opacity": eff_opacity,
         "table_border": eff_border,
@@ -795,6 +821,7 @@ def _render_fullres_page_image(
     font_scale: float = 1.0,
     line_flow: float = 0.5,
     tipex_strokes: Any = None,
+    embed_images: Any = None,
 ) -> dict:
     """Siapkan komposisi RGB resolusi penuh beserta metadata untuk satu halaman."""
     cached = _cache_get(paper_id) if paper_id else None
@@ -831,6 +858,7 @@ def _render_fullres_page_image(
     eff_font_scale = _safe_unit(font_scale, 0.65, 1.35, 1.0)
     eff_line_flow = _safe_unit(line_flow, 0.0, 1.0, 0.5)
     eff_tipex = normalize_tipex_strokes(tipex_strokes)
+    eff_embeds = normalize_embed_images(embed_images)
     eff_filter = paper_filter if paper_filter in VALID_FILTERS else "none"
     eff_opacity = _safe_unit(filter_opacity, 0.0, 1.0, 1.0)
     eff_contrast = _safe_unit(filter_contrast, -1.0, 1.0, 0.0)
@@ -838,7 +866,7 @@ def _render_fullres_page_image(
     eff_shadows = _safe_unit(filter_shadows, -1.0, 1.0, 0.0)
     eff_saturation = _safe_unit(filter_saturation, -1.0, 1.0, 0.0)
 
-    rendered_lines = _get_or_render_canonical_lines(
+    full_split = _get_or_render_canonical_split(
         cached=cached,
         text=text,
         style_name=style_name,
@@ -856,7 +884,10 @@ def _render_fullres_page_image(
         variant_prob=eff_var_prob,
         font_scale=eff_font_scale,
         line_flow=eff_line_flow,
+        embed_images=eff_embeds,
     )
+    rendered_lines = full_split.rendered_lines
+    embedded_layers = list(getattr(full_split, "embedded_layers", []) or [])
 
     final_rgb = _compose_page_with_tipex_and_filter(
         cached=cached,
@@ -868,6 +899,7 @@ def _render_fullres_page_image(
         brightness=eff_brightness,
         shadows=eff_shadows,
         saturation=eff_saturation,
+        embedded_layers=embedded_layers,
     )
 
     return {
@@ -913,6 +945,7 @@ def run(
     font_scale: float = 1.0,
     line_flow: float = 0.5,
     tipex_strokes: Any = None,
+    embed_images: Any = None,
     progress_cb: Optional[Callable[[dict], None]] = None,
 ) -> dict:
     """Export hasil full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
@@ -923,6 +956,7 @@ def run(
     eff_font_scale = _safe_unit(font_scale, 0.65, 1.35, 1.0)
     eff_line_flow = _safe_unit(line_flow, 0.0, 1.0, 0.5)
     eff_tipex = normalize_tipex_strokes(tipex_strokes)
+    eff_embeds = normalize_embed_images(embed_images)
     page_data = _render_fullres_page_image(
         image_bytes=image_bytes,
         text=text,
@@ -951,6 +985,7 @@ def run(
         font_scale=eff_font_scale,
         line_flow=eff_line_flow,
         tipex_strokes=eff_tipex,
+        embed_images=eff_embeds,
     )
     cached = page_data["cached"]
     line_regions = page_data["line_regions"]
@@ -1091,6 +1126,7 @@ def run_batch(
                 font_scale=float(cfg.get("font_scale", 1.0) if cfg.get("font_scale") is not None else 1.0),
                 line_flow=float(cfg.get("line_flow", 0.5) if cfg.get("line_flow") is not None else 0.5),
                 tipex_strokes=cfg.get("tipex_strokes"),
+                embed_images=cfg.get("embed_images"),
             )
             _emit_progress(
                 progress_cb,

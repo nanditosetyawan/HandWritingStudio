@@ -7551,3 +7551,233 @@ body.tipex-mode-active .preview-stage.is-multi-page {
 .tipex-live-cap-end {
   right: -1px;
 }
+
+/* ── Embedded Inline Image Button & Interactive Preview Transform Overlay ─── */
+
+.btn-image-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.embed-overlay-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  overflow: visible;
+}
+
+body.tipex-mode-active .embed-overlay-layer {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.embed-box {
+  position: absolute;
+  pointer-events: auto;
+  transform-origin: center center;
+  border: 1.5px dashed transparent;
+  border-radius: 3px;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.embed-box:hover:not(.is-selected) {
+  border-color: rgba(24, 24, 27, 0.52);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.embed-box.is-selected {
+  border: 1.5px solid #18181b;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.92), 0 4px 16px rgba(0, 0, 0, 0.14);
+}
+
+.embed-box.is-dragging {
+  border-color: #000000;
+  cursor: grabbing;
+}
+
+.embed-drag-ghost {
+  display: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  opacity: 0.76;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.embed-box.is-dragging .embed-drag-ghost {
+  display: block;
+}
+
+.embed-hover-tag {
+  position: absolute;
+  left: 50%;
+  top: -22px;
+  transform: translateX(-50%);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(24, 24, 27, 0.88);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+
+.embed-box:hover:not(.is-selected) .embed-hover-tag {
+  opacity: 1;
+}
+
+/* 4 Corner Resize Handles */
+.embed-handle {
+  display: none;
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: #ffffff;
+  border: 2px solid #18181b;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  z-index: 3;
+}
+
+.embed-box.is-selected .embed-handle {
+  display: block;
+}
+
+.embed-handle:hover {
+  background: #18181b;
+  border-color: #ffffff;
+  transform: scale(1.16);
+}
+
+.embed-handle.h-nw { left: -6px; top: -6px; cursor: nwse-resize; }
+.embed-handle.h-ne { right: -6px; top: -6px; cursor: nesw-resize; }
+.embed-handle.h-sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
+.embed-handle.h-se { right: -6px; bottom: -6px; cursor: nwse-resize; }
+
+/* Top Rotation Handle + Stem */
+.embed-rotate-stem {
+  display: none;
+  position: absolute;
+  left: 50%;
+  top: -16px;
+  width: 1.5px;
+  height: 16px;
+  transform: translateX(-50%);
+  background: #18181b;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85);
+  pointer-events: none;
+}
+
+.embed-rotate-handle {
+  display: none;
+  position: absolute;
+  left: 50%;
+  top: -36px;
+  width: 22px;
+  height: 22px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: #ffffff;
+  border: 1.8px solid #18181b;
+  color: #18181b;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  padding: 0;
+  z-index: 4;
+  transition: background-color 0.12s ease, color 0.12s ease, transform 0.12s ease;
+}
+
+.embed-rotate-handle:hover {
+  background: #18181b;
+  color: #ffffff;
+  transform: translateX(-50%) scale(1.08);
+}
+
+.embed-rotate-handle:active {
+  cursor: grabbing;
+}
+
+.embed-box.is-selected .embed-rotate-stem {
+  display: block;
+}
+
+.embed-box.is-selected .embed-rotate-handle {
+  display: inline-flex;
+}
+
+/* Bottom Floating HUD Toolbar (counter-rotated so always upright) */
+.embed-hud {
+  display: none;
+  position: absolute;
+  left: 50%;
+  bottom: -36px;
+  transform: translateX(-50%);
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: rgba(24, 24, 27, 0.92);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.24);
+  z-index: 5;
+}
+
+.embed-box.is-selected .embed-hud {
+  display: inline-flex;
+}
+
+.embed-hud-meta {
+  padding: 0 4px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+.embed-hud-btn {
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  line-height: 1.5;
+  transition: background-color 0.12s ease;
+}
+
+.embed-hud-btn:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.embed-hud-btn--danger:hover {
+  background: #dc2626;
+  border-color: #dc2626;
+}
+
+/* Pastikan modal peringatan selalu tampil di atas modal Editor Teks / Tabel / Advance */
+#alert-modal {
+  z-index: 260;
+}

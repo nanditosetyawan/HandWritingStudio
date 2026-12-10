@@ -12,7 +12,7 @@ Perbaikan v6:
 """
 
 from __future__ import annotations
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 import math
 import re
@@ -20,7 +20,7 @@ import struct
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from typing import Callable, FrozenSet, List, Tuple, Optional
+from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 
 class RenderCancelledError(RuntimeError):
@@ -34,8 +34,9 @@ from variation_injector import (
     CharVariation,
 )
 from style_manager import resolve_fallback_font_path, resolve_font_path
-from table_parser import TableBlock, TextBlock, format_table_to_markdown, parse_document_blocks_with_spans
+from table_parser import ImageBlock, TableBlock, TextBlock, format_table_to_markdown, parse_document_blocks_with_spans
 from table_renderer import render_table_block
+from embed_image_store import EmbedImageSpec, render_embedded_image_block
 
 
 @lru_cache(maxsize=48)
@@ -717,6 +718,8 @@ class TextRenderSplit:
     overflow_joiner: str
     lines_available: int
     overflow_cont_indent: float = 0.0
+    embedded_layers: List[Tuple[int, int, Image.Image]] = field(default_factory=list)
+    image_placements: List[dict] = field(default_factory=list)
 
 
 SPACES_PER_LEVEL = 2
@@ -896,13 +899,19 @@ def render_text_with_overflow(
     variant_prob: float = 0.0,
     font_scale: float = 1.0,
     line_flow: float = 0.5,
+    embed_images: Sequence[EmbedImageSpec] = (),
+    paper_size: Optional[Tuple[int, int]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
 ) -> TextRenderSplit:
     """
-    Render teks & tabel mulai dari `start_line` (1-based) sekaligus menentukan titik
-    potong eksak kata/baris berikutnya bila melebihi kapasitas garis kertas.
+    Render teks, tabel, & gambar sisipan mulai dari `start_line` (1-based) sekaligus menentukan
+    titik potong eksak kata/baris berikutnya bila melebihi kapasitas garis kertas.
     """
-    norm_text, line_spans, block_entries = parse_document_blocks_with_spans(text)
+    embed_map: Dict[str, EmbedImageSpec] = {sp.token: sp for sp in (embed_images or ())}
+    known_img_tokens = frozenset(embed_map.keys()) if embed_map else None
+    norm_text, line_spans, block_entries = parse_document_blocks_with_spans(
+        text, known_image_tokens=known_img_tokens
+    )
     if not line_regions:
         return TextRenderSplit([], "", norm_text.lstrip() if _has_printable_text(norm_text) else "", "\n", 0)
 
@@ -914,6 +923,12 @@ def render_text_with_overflow(
 
     if not _has_printable_text(norm_text):
         return TextRenderSplit([], norm_text, "", " ", avail_total)
+
+    if paper_size is not None and paper_size[0] >= 32 and paper_size[1] >= 32:
+        eff_paper_w, eff_paper_h = int(paper_size[0]), int(paper_size[1])
+    else:
+        eff_paper_w = max((int(r.x_end) for r in line_regions), default=1200) + 80
+        eff_paper_h = max((int(r.y_end) for r in line_regions), default=1600) + 120
 
     injector = VariationInjector(
         style,
@@ -946,6 +961,8 @@ def render_text_with_overflow(
     w_var = float(var_params.get("word_spacing_variation", 0.10))
 
     results: List[Tuple[object, Image.Image, int]] = []
+    embedded_layers: List[Tuple[int, int, Image.Image]] = []
+    image_placements: List[dict] = []
     reg_idx = 0
     split_idx: Optional[int] = None
     overflow_joiner = " "
@@ -963,6 +980,29 @@ def render_text_with_overflow(
                 split_idx = block_start_char
                 overflow_joiner = "\n"
             break
+
+        if isinstance(block, ImageBlock):
+            spec = embed_map.get(block.token)
+            if spec is None:
+                reg_idx += 1
+                continue
+            layer_item, place_meta, next_idx, fits = render_embedded_image_block(
+                spec=spec,
+                writable_regions=writable_regions,
+                reg_idx=reg_idx,
+                paper_w=eff_paper_w,
+                paper_h=eff_paper_h,
+            )
+            if not fits:
+                split_idx = block_start_char
+                overflow_joiner = "\n"
+                break
+            if layer_item is not None:
+                embedded_layers.append(layer_item)
+            if place_meta is not None:
+                image_placements.append(place_meta)
+            reg_idx = next_idx
+            continue
 
         if isinstance(block, TableBlock):
             if hasattr(injector, "set_line_progress"):
@@ -1194,6 +1234,8 @@ def render_text_with_overflow(
             overflow_joiner=overflow_joiner,
             lines_available=avail_total,
             overflow_cont_indent=0.0,
+            embedded_layers=embedded_layers,
+            image_placements=image_placements,
         )
 
     if split_idx is not None and _has_printable_text(norm_text[split_idx:]):
@@ -1207,6 +1249,8 @@ def render_text_with_overflow(
             overflow_joiner=overflow_joiner,
             lines_available=avail_total,
             overflow_cont_indent=overflow_cont_indent if overflow_joiner == " " else 0.0,
+            embedded_layers=embedded_layers,
+            image_placements=image_placements,
         )
 
     return TextRenderSplit(
@@ -1216,6 +1260,8 @@ def render_text_with_overflow(
         overflow_joiner=" ",
         lines_available=avail_total,
         overflow_cont_indent=0.0,
+        embedded_layers=embedded_layers,
+        image_placements=image_placements,
     )
 
 

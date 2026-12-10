@@ -18,6 +18,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 from watermark import apply_watermark
+from tipex_renderer import _estimate_paper_lighting_2d
 
 
 class ExportCancelledError(Exception):
@@ -85,17 +86,55 @@ def _cv2_to_pil(cv2_img) -> Image.Image:
 def _build_composited_image(
     paper_img,
     rendered_lines: List[Tuple],
+    embedded_layers: Optional[List[Tuple[int, int, Image.Image]]] = None,
 ) -> Image.Image:
-    """Bangun gambar RGB final dengan overlay tulisan di atas kertas."""
+    """Bangun gambar RGB final dengan gambar sisipan RGBA transparan + overlay tulisan di atas kertas."""
     if not isinstance(paper_img, Image.Image):
         paper_pil = _cv2_to_pil(paper_img)
     else:
         paper_pil = paper_img.convert("RGB")
 
-    if not rendered_lines:
+    has_embeds = bool(embedded_layers)
+    if not rendered_lines and not has_embeds:
         return paper_pil
 
     paper_w, paper_h = paper_pil.size
+    paper_arr = np.asarray(paper_pil, dtype=np.float32)
+
+    # 1. Tempel gambar sisipan (PNG transparan tetap 100% transparan; ikuti cahaya 2D ruangan kertas asli)
+    if has_embeds:
+        # Medan cahaya 2D kertas halus (bebas garis buku) agar foto/grafik JPG/PNG menyatu natural di cahaya redup maupun terang
+        lighting_2d = _estimate_paper_lighting_2d(paper_arr)
+        for paste_x, paste_y, emb_rgba in embedded_layers:
+            if emb_rgba is None:
+                continue
+            rw, rh = emb_rgba.size
+            crop_l = max(0, -paste_x)
+            crop_t = max(0, -paste_y)
+            crop_r = min(rw, paper_w - paste_x)
+            crop_b = min(rh, paper_h - paste_y)
+            if crop_r <= crop_l or crop_b <= crop_t:
+                continue
+            patch = emb_rgba.crop((crop_l, crop_t, crop_r, crop_b))
+            if patch.mode != "RGBA":
+                patch = patch.convert("RGBA")
+            dst_x = max(0, paste_x)
+            dst_y = max(0, paste_y)
+            pw, ph = patch.size
+            p_arr = np.asarray(patch, dtype=np.float32)
+            p_alpha = p_arr[:, :, 3:4] / 255.0
+            p_rgb = p_arr[:, :, :3]
+            roi = paper_arr[dst_y : dst_y + ph, dst_x : dst_x + pw]
+            lit_bg = lighting_2d[dst_y : dst_y + ph, dst_x : dst_x + pw]
+            lit_luma = np.mean(lit_bg, axis=2, keepdims=True)
+            # Gabungkan 60% intensitas cahaya + 40% rona warna ruangan (adaptasi 56% agar putih JPG tidak menyala neon di kertas redup)
+            ambient_ratio = np.clip((0.60 * lit_luma + 0.40 * lit_bg) / 238.0, 0.56, 1.04)
+            lit_rgb = np.clip(p_rgb * (0.44 + 0.56 * ambient_ratio), 0.0, 255.0)
+            paper_arr[dst_y : dst_y + ph, dst_x : dst_x + pw] = roi * (1.0 - p_alpha) + lit_rgb * p_alpha
+
+    if not rendered_lines:
+        return Image.fromarray(np.clip(paper_arr, 0.0, 255.0).astype(np.uint8), mode="RGB")
+
     overlay = Image.new("RGBA", (paper_w, paper_h), (0, 0, 0, 0))
     has_ink = False
 
@@ -129,11 +168,10 @@ def _build_composited_image(
         has_ink = True
 
     if not has_ink:
-        return paper_pil
+        return Image.fromarray(np.clip(paper_arr, 0.0, 255.0).astype(np.uint8), mode="RGB")
 
     # Komposisi fisika serapan tinta (soft-multiply + adaptasi cahaya kertas lokal):
     # tinta menyatu dengan serat & bayangan kertas maupun pita Tipe-X, tidak terasa seperti tempelan datar
-    paper_arr = np.asarray(paper_pil, dtype=np.float32)
     ov_arr = np.asarray(overlay, dtype=np.float32)
     alpha = ov_arr[:, :, 3:4] / 255.0
     ink_rgb = ov_arr[:, :, :3]

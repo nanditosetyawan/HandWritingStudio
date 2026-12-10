@@ -49,6 +49,7 @@ from typing import Optional
 import pipeline
 from handwriting_engine import clear_font_caches
 from paper_detector import NotAPaperError
+from embed_image_store import InvalidEmbedImageError, save_embedded_image
 from style_manager import list_styles_meta
 from table_renderer import clear_table_font_caches
 from modules.custom_fonts import custom_fonts_router, init_custom_fonts_module
@@ -228,6 +229,33 @@ async def detect_paper_endpoint(
         raise HTTPException(500, "Gagal mendeteksi kertas.")
 
 
+@app.post("/api/embed-images/upload")
+async def upload_embed_image_endpoint(
+    file: UploadFile = File(..., description="File gambar untuk disisipkan ke kertas (PNG/JPG/WEBP/GIF/BMP)"),
+):
+    """Validasi ketat hanya file gambar raster sah, pertahankan transparansi PNG, dan simpan untuk disisipkan."""
+    ctype = (file.content_type or "").strip().lower()
+    if ctype and not ctype.startswith("image/"):
+        raise HTTPException(
+            400,
+            "Hanya file gambar (PNG, JPG, WEBP, GIF, BMP) yang dapat disisipkan ke kertas.",
+        )
+    if "svg" in ctype:
+        raise HTTPException(
+            400,
+            "Format SVG tidak diizinkan. Gunakan gambar raster PNG, JPG, WEBP, GIF, atau BMP.",
+        )
+    raw_bytes = await _read_bounded_upload(file)
+    try:
+        meta = await run_in_threadpool(save_embedded_image, raw_bytes, file.filename)
+        return JSONResponse(content=meta)
+    except InvalidEmbedImageError as e:
+        raise HTTPException(400, str(e))
+    except Exception:
+        logger.exception("Gagal mengunggah gambar sisipan")
+        raise HTTPException(500, "Gagal memproses gambar sisipan.")
+
+
 @app.post("/api/render-live")
 async def render_live_endpoint(
     request: Request,
@@ -257,6 +285,7 @@ async def render_live_endpoint(
     font_scale: float = Form(1.0),
     line_flow: float = Form(0.5),
     tipex_strokes: str = Form("[]"),
+    embed_images: str = Form("[]"),
 ):
     """Render live cepat saat user mengetik (tanpa re-upload / tulis disk)."""
     if ink_weight not in ("thin", "normal", "bold"):
@@ -322,6 +351,7 @@ async def render_live_endpoint(
             font_scale=eff_font_scale,
             line_flow=eff_line_flow,
             tipex_strokes=tipex_strokes,
+            embed_images=embed_images,
             cancel_check=cancel_fn,
         )
         return JSONResponse(content=result)
@@ -398,6 +428,7 @@ async def _prepare_single_kwargs(
     font_scale: float = 1.0,
     line_flow: float = 0.5,
     tipex_strokes: str = "[]",
+    embed_images: str = "[]",
 ) -> dict:
     watermark_on = _parse_bool_flag(watermark, False)
     crop_on = _parse_bool_flag(crop_paper, True)
@@ -472,6 +503,7 @@ async def _prepare_single_kwargs(
         "font_scale": eff_font_scale,
         "line_flow": eff_line_flow,
         "tipex_strokes": tipex_strokes,
+        "embed_images": embed_images,
     }
 
 
@@ -673,6 +705,7 @@ async def render_handwriting(
     font_scale: float = Form(1.0),
     line_flow: float = Form(0.5),
     tipex_strokes: str = Form("[]"),
+    embed_images: str = Form("[]"),
 ):
     """Export full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
     kwargs = await _prepare_single_kwargs(
@@ -706,6 +739,7 @@ async def render_handwriting(
         font_scale=font_scale,
         line_flow=line_flow,
         tipex_strokes=tipex_strokes,
+        embed_images=embed_images,
     )
 
     try:
@@ -758,6 +792,7 @@ async def render_handwriting_stream(
     font_scale: float = Form(1.0),
     line_flow: float = Form(0.5),
     tipex_strokes: str = Form("[]"),
+    embed_images: str = Form("[]"),
 ):
     """Export tunggal dengan stream progres NDJSON realtime."""
     kwargs = await _prepare_single_kwargs(
@@ -791,6 +826,7 @@ async def render_handwriting_stream(
         font_scale=font_scale,
         line_flow=line_flow,
         tipex_strokes=tipex_strokes,
+        embed_images=embed_images,
     )
     return _stream_ndjson_export(
         lambda cb: _format_single_result(pipeline.run(progress_cb=cb, **kwargs)),
