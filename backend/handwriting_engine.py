@@ -725,6 +725,8 @@ class TextRenderSplit:
 SPACES_PER_LEVEL = 2
 _MAX_HARD_INDENT_LEVEL = 6
 _INDENT_TAG_RE = re.compile(r"^[ \t]*\[indent[ \t]+(?P<lvl>\d+)\][ \t]*", re.IGNORECASE)
+_ALIGN_RIGHT_TAG_RE = re.compile(r"^[ \t]*\[right\][ \t]*", re.IGNORECASE)
+_ANY_LAYOUT_TAG_RE = re.compile(r"^[ \t]*(?:\[(?:indent[ \t]+\d+|right)\][ \t]*)+", re.IGNORECASE)
 _INDENT_STAGE_A_RE = re.compile(r"^(?P<indent>[ \t]*)(?P<rest>.*)$")
 _MARKER_STAGE_B_RE = re.compile(
     r"^(?P<marker>(?:\d{1,2}(?:\.\d{1,2})+[.)]|\d{1,3}[.)]|\((?:\d{1,3}|(?=[ivxIVX])(?:x{0,3}(?:ix|iv|v?i{0,3})|X{0,3}(?:IX|IV|V?I{0,3}))|[a-zA-Z])\)|(?=[ivx])(?:x{0,3}(?:ix|iv|v?i{0,3}))[.)]|(?=[IVX])(?:X{0,3}(?:IX|IV|V?I{0,3}))[.)]|[a-zA-Z][.)]|(?:->|=>|[-–—•◦▪▫*+→➤])))(?P<gap>[ ]+)(?P<body>\S.*)$"
@@ -732,26 +734,38 @@ _MARKER_STAGE_B_RE = re.compile(
 
 
 def _has_printable_text(text: str) -> bool:
-    """True bila teks mengandung minimal 1 karakter cetak non-spasi di luar tag `[indent N]`."""
+    """True bila teks mengandung minimal 1 karakter cetak non-spasi di luar tag `[indent N]` / `[right]`."""
     if not text:
         return False
     for ln in str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         if not ln.strip():
             continue
-        if _INDENT_TAG_RE.sub("", ln).strip():
+        if _ANY_LAYOUT_TAG_RE.sub("", ln).strip():
             return True
     return False
 
 
-def _parse_indented_line(para: str) -> Tuple[int, Optional[str], str, int]:
+def _parse_indented_line(para: str) -> Tuple[int, Optional[str], str, int, str]:
     """
-    Parse indentasi 2 tahap:
-      Tahap A: ekstrak tag `[indent N]` dari editor ATAU spasi/tab awal (1 tab -> 2 spasi),
-               sehingga tag editor tidak pernah tercetak di atas kertas.
-      Tahap B: deteksi penanda daftar (1., A., (iv), -, ->, dll.) beserta spasi pemisah wajib.
-    Return: (n_raw, marker_or_none, body_str, body_offset_in_para)
+    Parse tata letak baris (indentasi & perataan):
+      Tahap A0: deteksi tag `[right]` (rata kanan, tidak pernah dicetak ke kertas).
+      Tahap A1: ekstrak tag `[indent N]` dari editor ATAU spasi/tab awal (1 tab -> 2 spasi),
+                sehingga tag editor tidak pernah tercetak di atas kertas.
+      Tahap B : deteksi penanda daftar (1., A., (iv), -, ->, dll.) untuk baris rata kiri.
+    Return: (n_raw, marker_or_none, body_str, body_offset_in_para, align)  # align in ("left", "right")
     """
     src = para or ""
+    m_right = _ALIGN_RIGHT_TAG_RE.match(src)
+    if m_right:
+        rest_offset = m_right.end()
+        rest = src[rest_offset:]
+        # Bersihkan tag [indent N] nyasar bila ada sesudah [right]
+        m_sub_ind = _INDENT_TAG_RE.match(rest)
+        if m_sub_ind:
+            rest_offset += m_sub_ind.end()
+            rest = src[rest_offset:]
+        return 0, None, rest, rest_offset, "right"
+
     m_tag = _INDENT_TAG_RE.match(src)
     if m_tag:
         n_raw = max(0, int(m_tag.group("lvl")))
@@ -760,7 +774,7 @@ def _parse_indented_line(para: str) -> Tuple[int, Optional[str], str, int]:
     else:
         m_indent = _INDENT_STAGE_A_RE.match(src)
         if not m_indent:
-            return 0, None, src, 0
+            return 0, None, src, 0, "left"
         indent_raw = m_indent.group("indent")
         rest = m_indent.group("rest")
         rest_offset = m_indent.start("rest")
@@ -773,9 +787,9 @@ def _parse_indented_line(para: str) -> Tuple[int, Optional[str], str, int]:
             marker = m_mark.group("marker")
             body = m_mark.group("body")
             body_offset = rest_offset + m_mark.start("body")
-            return n_raw, marker, body, body_offset
+            return n_raw, marker, body, body_offset, "left"
 
-    return n_raw, None, rest, rest_offset
+    return n_raw, None, rest, rest_offset, "left"
 
 
 def _compute_tab_stop_metrics(line_w: float, font, font_size: int, space_w: float) -> dict:
@@ -967,6 +981,7 @@ def render_text_with_overflow(
     split_idx: Optional[int] = None
     overflow_joiner = " "
     overflow_cont_indent = 0.0
+    overflow_align_right = False
     fitted_override: Optional[str] = None
     overflow_override: Optional[str] = None
     safe_cont_indent = max(0.0, float(cont_indent or 0.0))
@@ -1062,7 +1077,8 @@ def render_text_with_overflow(
                     overflow_cont_indent = 0.0
                 break
 
-            n_raw, marker, body_str, body_offset = _parse_indented_line(para)
+            n_raw, marker, body_str, body_offset, line_align = _parse_indented_line(para)
+            is_right_align = line_align == "right"
             words = _extract_word_tokens(body_str, p_start + body_offset)
 
             if not words and marker is None:
@@ -1070,6 +1086,23 @@ def render_text_with_overflow(
                 continue
 
             word_bias = injector.session.word_space_bias if hasattr(injector, "session") else 1.0
+
+            def _align_placed_for_compose(
+                p_words: List[Tuple[float, List[dict]]],
+                end_x: float,
+                region_obj,
+                base_tilt_ref: float,
+            ) -> Tuple[List[Tuple[float, List[dict]]], float]:
+                if not is_right_align or not p_words:
+                    return p_words, base_tilt_ref
+                lw = max(region_obj.x_end - region_obj.x_start, 20)
+                first_x = p_words[0][0]
+                # Sedikit variasi alami margin kanan (±2-3px) agar tampak ditulis tangan, bukan kaku mesin
+                jitter_r = (injector.indent_jitter_x() * 0.5) if hasattr(injector, "indent_jitter_x") else 0.0
+                target_right = max(24.0, (lw - 8.0) - abs(jitter_r) * 0.65 - max(0.0, jitter_r * 0.35))
+                shift_x = max(6.0 - first_x, target_right - end_x)
+                shifted = [(wx + shift_x, w_items) for wx, w_items in p_words]
+                return shifted, max(0.0, first_x + shift_x)
 
             def _compute_anchors_for_region(region_obj) -> Tuple[float, Optional[float], float, dict, list, float]:
                 lw = max(region_obj.x_end - region_obj.x_start, 20)
@@ -1152,6 +1185,7 @@ def render_text_with_overflow(
                         split_idx = w_start
                         overflow_joiner = " "
                         overflow_cont_indent = line_cont_units
+                        overflow_align_right = is_right_align
                     break
 
                 region = writable_regions[reg_idx]
@@ -1182,8 +1216,9 @@ def render_text_with_overflow(
                         placed_words.append((x_cursor, items))
                         x_cursor += word_w
                     else:
+                        comp_words, comp_tilt = _align_placed_for_compose(placed_words, x_cursor, region, tilt_ref)
                         rendered, y_top = _compose_line_from_words(
-                            placed_words, region, font_size, ink_color, injector, tilt_ref_x=tilt_ref
+                            comp_words, region, font_size, ink_color, injector, tilt_ref_x=comp_tilt
                         )
                         results.append((region, rendered, y_top))
                         reg_idx += 1
@@ -1193,6 +1228,7 @@ def render_text_with_overflow(
                                 split_idx = w_start
                                 overflow_joiner = " "
                                 overflow_cont_indent = line_cont_units
+                                overflow_align_right = is_right_align
                             placed_words = []
                             break
 
@@ -1217,8 +1253,9 @@ def render_text_with_overflow(
 
             if placed_words and reg_idx < avail_total:
                 region = writable_regions[reg_idx]
+                comp_words, comp_tilt = _align_placed_for_compose(placed_words, x_cursor, region, tilt_ref)
                 rendered, y_top = _compose_line_from_words(
-                    placed_words, region, font_size, ink_color, injector, tilt_ref_x=tilt_ref
+                    comp_words, region, font_size, ink_color, injector, tilt_ref_x=comp_tilt
                 )
                 results.append((region, rendered, y_top))
                 reg_idx += 1
@@ -1242,6 +1279,8 @@ def render_text_with_overflow(
         fitted_raw = norm_text[:split_idx]
         fitted_txt = fitted_raw.rstrip(" \t") if overflow_joiner == " " else fitted_raw.rstrip("\n")
         overflow_txt = norm_text[split_idx:].lstrip()
+        if overflow_joiner == " " and overflow_align_right and not _ALIGN_RIGHT_TAG_RE.match(overflow_txt):
+            overflow_txt = f"[right] {overflow_txt}"
         return TextRenderSplit(
             rendered_lines=results,
             fitted_text=fitted_txt,

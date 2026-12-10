@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=74" />
+  <link rel="stylesheet" href="/static/style.css?v=80" />
 </head>
 <body>
   <!-- Splash Loading Screen (Monochrome White & Black) -->
@@ -1704,6 +1704,23 @@
       </div>
 
       <div class="text-editor-body">
+        <div class="editor-align-bar editor-align-bar--modal" id="editor-align-bar-popup" role="toolbar" aria-label="Perataan teks">
+          <div class="editor-align-group">
+            <button type="button" class="editor-align-btn active" data-align-target="popup" data-align-action="left" title="Rata Kiri (Alt+L)" aria-pressed="true">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
+                <path d="M2.5 3.5h11M2.5 7h7.5M2.5 10.5h10M2.5 14h6.5" />
+              </svg>
+              <span>Rata Kiri</span>
+            </button>
+            <button type="button" class="editor-align-btn" data-align-target="popup" data-align-action="right" title="Rata Kanan 1 baris / paragraf / blok terpilih (Alt+R)" aria-pressed="false">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
+                <path d="M2.5 3.5h11M6 7h7.5M3.5 10.5h10M7 14h6.5" />
+              </svg>
+              <span>Rata Kanan</span>
+            </button>
+          </div>
+          <span class="editor-align-status" data-align-status>Pilih baris/paragraf · Alt+R</span>
+        </div>
         <div class="indent-touch-bar indent-touch-bar--modal" id="indent-touch-bar-popup" role="toolbar" aria-label="Kontrol indentasi">
           <div class="indent-touch-group">
             <button type="button" class="indent-touch-btn" data-indent-target="popup" data-indent-action="outdent" title="Kurangi indentasi" aria-label="Kurangi indentasi (Outdent)">
@@ -2197,7 +2214,7 @@
     hidden
   />
 
-  <script src="/static/app.js?v=75"></script>
+  <script src="/static/app.js?v=80"></script>
   <script src="/static/custom-fonts.js?v=67"></script>
 </body>
 </html>

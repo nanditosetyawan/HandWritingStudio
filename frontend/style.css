@@ -4124,6 +4124,80 @@ textarea {
   text-indent: calc(-1 * var(--hw-tag-slot));
 }
 
+.hw-ed-line[data-align="right"] {
+  text-align: right;
+  padding-right: 7px;
+  border-right: 2px solid rgba(32, 33, 36, 0.34);
+}
+
+/* Always-visible Monochrome Align Toolbar (Inline & Popup Editor) */
+.editor-align-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 3px 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.editor-align-bar--modal {
+  margin-bottom: 0;
+  padding: 4px 6px;
+}
+
+.editor-align-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.editor-align-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.13s ease, color 0.13s ease, border-color 0.13s ease;
+}
+
+.editor-align-btn:hover:not(.active) {
+  background: var(--bg);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.editor-align-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.editor-align-status {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  padding-right: 5px;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.editor-align-status.is-right-active {
+  color: var(--text);
+  font-weight: 600;
+}
+
 .hw-indent-tag {
   display: inline-block;
   width: var(--hw-tag-w);
@@ -4197,7 +4271,9 @@ textarea {
   flex: 1;
   min-height: 0;
   display: flex;
-  padding: 16px 22px;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 22px 16px;
   background: var(--bg);
 }
 

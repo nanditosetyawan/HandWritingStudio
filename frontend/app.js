@@ -1991,7 +1991,7 @@ let rightScrollResizeObserver = null;
 
 function joinAdjacentTextJS(leftText, rightText, joiner = " ") {
   const left = String(leftText || "").replace(/\r\n/g, "\n");
-  const right = String(rightText || "").replace(/\r\n/g, "\n").trimStart();
+  let right = String(rightText || "").replace(/\r\n/g, "\n").trimStart();
   if (!right) return left;
   if (!left.trim()) return right;
   const useNl =
@@ -2000,6 +2000,12 @@ function joinAdjacentTextJS(leftText, rightText, joiner = " ") {
     right.startsWith("|") ||
     right.startsWith("- ") ||
     right.startsWith("* ");
+  if (!useNl) {
+    const lastLeftLine = left.slice(left.lastIndexOf("\n") + 1);
+    if (ALIGN_RIGHT_TAG_JS_RE.test(lastLeftLine)) {
+      right = right.replace(ALIGN_RIGHT_TAG_JS_RE, "");
+    }
+  }
   return useNl
     ? `${left.replace(/[ \t]+$/, "")}\n${right}`
     : `${left.trimEnd()} ${right}`;
@@ -3034,10 +3040,14 @@ function applyTextPreserveCaret(page, nextText) {
 
   if (isActive) {
     if (els.textInput && els.textInput.value !== page.text) {
+      const prevSt = els.textInput.scrollTop;
       els.textInput.value = page.text;
+      els.textInput.scrollTop = prevSt;
     }
     if (els.textEditorTextarea && els.textEditorTextarea.value !== page.text) {
+      const prevSt = els.textEditorTextarea.scrollTop;
       els.textEditorTextarea.value = page.text;
+      els.textEditorTextarea.scrollTop = prevSt;
     }
     syncTextEditorMeta(page.text);
     if (activeInput && caretS !== null && caretE !== null) {
@@ -4945,13 +4955,14 @@ function initStructuredRichEditor(el, source) {
         out.push("");
         return;
       }
+      const isRight = node.dataset && node.dataset.align === "right";
       const tagChild = Array.from(node.children || []).find(
         (c) => c.classList && c.classList.contains("hw-indent-tag")
       );
-      const lvl = tagChild
+      const lvl = !isRight && tagChild
         ? Math.min(MAX_INDENT_LEVEL, Math.max(0, parseInt(tagChild.dataset.level || "0", 10) || 0))
         : 0;
-      const prefix = lvl > 0 ? `[indent ${lvl}] ` : "";
+      const prefix = isRight ? ALIGN_RIGHT_PREFIX : lvl > 0 ? `[indent ${lvl}] ` : "";
       const body = extractLineTextWithoutTags(node).replace(/\r\n?/g, "\n");
       if (body.includes("\n")) {
         const subLines = body.split("\n");
@@ -4970,11 +4981,26 @@ function initStructuredRichEditor(el, source) {
     const div = document.createElement("div");
     div.className = "hw-ed-line";
     const line = String(rawLine || "");
+    const mRight = line.match(ALIGN_RIGHT_TAG_JS_RE);
+    if (mRight) {
+      let rest = line.slice(mRight[0].length);
+      const mSubInd = rest.match(INDENT_TAG_JS_RE);
+      if (mSubInd) rest = rest.slice(mSubInd[0].length);
+      div.dataset.align = "right";
+      div.dataset.indent = "0";
+      if (rest.length > 0) {
+        div.appendChild(document.createTextNode(rest));
+      } else {
+        div.appendChild(document.createElement("br"));
+      }
+      return div;
+    }
     const mTag = line.match(INDENT_TAG_JS_RE);
     if (mTag) {
       const lvl = Math.min(MAX_INDENT_LEVEL, Math.max(0, parseInt(mTag[1], 10) || 0));
       const rest = line.slice(mTag[0].length);
       if (lvl > 0) {
+        div.dataset.align = "left";
         div.dataset.indent = String(lvl);
         const chip = document.createElement("span");
         chip.className = "hw-indent-tag";
@@ -4990,6 +5016,7 @@ function initStructuredRichEditor(el, source) {
         return div;
       }
     }
+    div.dataset.align = "left";
     div.dataset.indent = "0";
     if (line.length > 0) {
       div.appendChild(document.createTextNode(line));
@@ -5020,18 +5047,20 @@ function initStructuredRichEditor(el, source) {
       if (node.nodeType !== Node.ELEMENT_NODE || !node.classList.contains("hw-ed-line")) {
         return false;
       }
+      const isRight = node.dataset.align === "right";
       const lvlAttr = parseInt(node.dataset.indent || "0", 10) || 0;
       const tagChild = Array.from(node.children || []).find(
         (c) => c.classList && c.classList.contains("hw-indent-tag")
       );
-      if (lvlAttr > 0 && !tagChild) return false;
-      if (lvlAttr === 0 && tagChild) return false;
+      if (isRight && (tagChild || lvlAttr > 0)) return false;
+      if (!isRight && lvlAttr > 0 && !tagChild) return false;
+      if (!isRight && lvlAttr === 0 && tagChild) return false;
       const bodyNodes = Array.from(node.childNodes).filter((c) => c !== tagChild);
       for (const bn of bodyNodes) {
         if (bn.nodeType === Node.ELEMENT_NODE && bn.tagName !== "BR") return false;
       }
       const bodyTxt = extractLineTextWithoutTags(node);
-      if (/^[ \t]*\[indent[ \t]+\d+\][ \t]+/i.test(bodyTxt)) return false;
+      if (/^[ \t]*\[(?:indent[ \t]+\d+|right)\][ \t]+/i.test(bodyTxt)) return false;
     }
     return true;
   };
@@ -5041,14 +5070,15 @@ function initStructuredRichEditor(el, source) {
     let offset = 0;
     const kids = Array.from(el.children);
     kids.forEach((lineEl, idx) => {
+      const isRight = lineEl.dataset.align === "right";
       const tagEl =
         Array.from(lineEl.children || []).find(
           (c) => c.classList && c.classList.contains("hw-indent-tag")
         ) || null;
-      const lvl = tagEl
+      const lvl = !isRight && tagEl
         ? Math.min(MAX_INDENT_LEVEL, Math.max(0, parseInt(tagEl.dataset.level || "0", 10) || 0))
         : 0;
-      const prefixLen = lvl > 0 ? `[indent ${lvl}] `.length : 0;
+      const prefixLen = isRight ? ALIGN_RIGHT_PREFIX.length : lvl > 0 ? `[indent ${lvl}] `.length : 0;
       const bodyNodes = [];
       const collectText = (n) => {
         if (!n) return;
@@ -5154,7 +5184,16 @@ function initStructuredRichEditor(el, source) {
     if (!sel || sel.rangeCount === 0) return;
     const range = sel.getRangeAt(0);
     if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) return;
-    if (!isDomClean()) return;
+    if (!isDomClean()) {
+      const maxLen = serializeDom().length;
+      const s = computeDirtySelectionOffset(range.startContainer, range.startOffset, maxLen);
+      const e = range.collapsed
+        ? s
+        : computeDirtySelectionOffset(range.endContainer, range.endOffset, maxLen);
+      lastSelStart = Math.min(s, e);
+      lastSelEnd = Math.max(s, e);
+      return;
+    }
     const infos = collectDomLineInfos();
     const isColl = range.collapsed;
     const s = domPointToLogical(range.startContainer, range.startOffset, infos, isColl);
@@ -5389,17 +5428,37 @@ function initStructuredRichEditor(el, source) {
 const SPACES_PER_LEVEL = 2;
 const MAX_INDENT_LEVEL = 5;
 const INDENT_TAG_JS_RE = /^[ \t]*\[indent[ \t]+(\d+)\][ \t]*/i;
+const ALIGN_RIGHT_TAG_JS_RE = /^[ \t]*\[right\][ \t]*/i;
+const ALIGN_RIGHT_PREFIX = "[right] ";
 const INDENT_LIST_MARKER_JS_RE =
   /^(?:\d{1,2}(?:\.\d{1,2})+[.)]|\d{1,3}[.)]|\((?:\d{1,3}|(?=[ivxIVX])(?:x{0,3}(?:ix|iv|v?i{0,3})|X{0,3}(?:IX|IV|V?I{0,3}))|[a-zA-Z])\)|(?=[ivx])(?:x{0,3}(?:ix|iv|v?i{0,3}))[.)]|(?=[IVX])(?:X{0,3}(?:IX|IV|V?I{0,3}))[.)]|[a-zA-Z][.)]|(?:->|=>|[-–—•◦▪▫*+→➤]))[ ]+\S/;
 
 function parseLineIndentPrefix(lineText) {
   const line = String(lineText || "");
+  const mRight = line.match(ALIGN_RIGHT_TAG_JS_RE);
+  if (mRight) {
+    let rawLen = mRight[0].length;
+    let rest = line.slice(rawLen);
+    const mSub = rest.match(INDENT_TAG_JS_RE);
+    if (mSub) {
+      rawLen += mSub[0].length;
+      rest = line.slice(rawLen);
+    }
+    return {
+      rawPrefixLen: rawLen,
+      level: 0,
+      align: "right",
+      rest,
+      hasPrefix: true,
+    };
+  }
   const mTag = line.match(INDENT_TAG_JS_RE);
   if (mTag) {
     const lvl = Math.min(MAX_INDENT_LEVEL, Math.max(0, parseInt(mTag[1], 10) || 0));
     return {
       rawPrefixLen: mTag[0].length,
       level: lvl,
+      align: "left",
       rest: line.slice(mTag[0].length),
       hasPrefix: true,
     };
@@ -5411,6 +5470,7 @@ function parseLineIndentPrefix(lineText) {
   return {
     rawPrefixLen: rawLead.length,
     level: lvl,
+    align: "left",
     rest: line.slice(rawLead.length),
     hasPrefix: rawLead.length > 0,
   };
@@ -5421,14 +5481,46 @@ function formatIndentPrefix(level) {
   return clamped > 0 ? `[indent ${clamped}] ` : "";
 }
 
-function getActiveLineIndentLevel(textareaEl) {
-  if (!textareaEl) return 0;
+function getActiveLineLayoutInfo(textareaEl) {
+  if (!textareaEl) return { level: 0, align: "left" };
   const val = String(textareaEl.value || "");
   const pos = Number.isInteger(textareaEl.selectionStart) ? textareaEl.selectionStart : 0;
   const lineStart = pos > 0 ? val.lastIndexOf("\n", pos - 1) + 1 : 0;
   const rawNl = val.indexOf("\n", lineStart);
   const lineEnd = rawNl === -1 ? val.length : rawNl;
-  return parseLineIndentPrefix(val.slice(lineStart, lineEnd)).level;
+  const info = parseLineIndentPrefix(val.slice(lineStart, lineEnd));
+  return { level: info.level, align: info.align || "left" };
+}
+
+function getActiveLineIndentLevel(textareaEl) {
+  return getActiveLineLayoutInfo(textareaEl).level;
+}
+
+function syncAlignBarFor(barEl, textareaEl, isPopup = false) {
+  if (!barEl) return;
+  const { align } = getActiveLineLayoutInfo(textareaEl);
+  const isRight = align === "right";
+  const leftBtn = barEl.querySelector('[data-align-action="left"]');
+  const rightBtn = barEl.querySelector('[data-align-action="right"]');
+  if (leftBtn) {
+    leftBtn.classList.toggle("active", !isRight);
+    leftBtn.setAttribute("aria-pressed", !isRight ? "true" : "false");
+  }
+  if (rightBtn) {
+    rightBtn.classList.toggle("active", isRight);
+    rightBtn.setAttribute("aria-pressed", isRight ? "true" : "false");
+  }
+  const statusEl = barEl.querySelector("[data-align-status]");
+  if (statusEl) {
+    statusEl.classList.toggle("is-right-active", isRight);
+    statusEl.textContent = isRight
+      ? isPopup
+        ? "Rata Kanan aktif"
+        : "Kanan aktif"
+      : isPopup
+        ? "Pilih baris/paragraf · Alt+R"
+        : "Alt+R";
+  }
 }
 
 function syncTouchIndentBarFor(barEl, textareaEl) {
@@ -5450,6 +5542,73 @@ function syncTouchIndentBarFor(barEl, textareaEl) {
 function syncAllTouchIndentBars() {
   syncTouchIndentBarFor(document.getElementById("indent-touch-bar-inline"), els.textInput);
   syncTouchIndentBarFor(document.getElementById("indent-touch-bar-popup"), els.textEditorTextarea);
+  syncAlignBarFor(document.getElementById("editor-align-bar-popup"), els.textEditorTextarea, true);
+}
+
+function applyTextareaAlignAction(textareaEl, source, targetAlign, toggleIfSame = false) {
+  if (!textareaEl) return;
+  const val = String(textareaEl.value || "");
+  const origStart = Number.isInteger(textareaEl.selectionStart) ? textareaEl.selectionStart : val.length;
+  const origEnd = Number.isInteger(textareaEl.selectionEnd) ? textareaEl.selectionEnd : origStart;
+
+  const blockStart = origStart > 0 ? val.lastIndexOf("\n", origStart - 1) + 1 : 0;
+  const effEnd = origEnd > origStart && val[origEnd - 1] === "\n" ? origEnd - 1 : origEnd;
+  const nextNl = val.indexOf("\n", effEnd);
+  const blockEnd = nextNl === -1 ? val.length : nextNl;
+
+  const blockText = val.slice(blockStart, blockEnd);
+  const lines = blockText.split("\n");
+  const infos = lines.map((ln) => parseLineIndentPrefix(ln));
+
+  let resolvedAlign = targetAlign === "right" ? "right" : "left";
+  if (toggleIfSame && resolvedAlign === "right" && infos.every((it) => it.align === "right")) {
+    resolvedAlign = "left";
+  }
+
+  let curLineStart = blockStart;
+  let deltaBeforeStart = 0;
+  let totalDelta = 0;
+  const newLines = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const info = infos[i];
+    const nextPrefix = resolvedAlign === "right" ? ALIGN_RIGHT_PREFIX : "";
+    const lineDelta = nextPrefix.length - info.rawPrefixLen;
+    if (curLineStart <= origStart) {
+      const prefixEnd = curLineStart + info.rawPrefixLen;
+      if (origStart <= prefixEnd) {
+        deltaBeforeStart += (curLineStart + nextPrefix.length) - origStart;
+      } else {
+        deltaBeforeStart += lineDelta;
+      }
+    }
+    totalDelta += lineDelta;
+    newLines.push(nextPrefix + info.rest);
+    curLineStart += line.length + 1;
+  }
+
+  const replaced = newLines.join("\n");
+  const nextVal = val.slice(0, blockStart) + replaced + val.slice(blockEnd);
+  const nextStart = Math.max(blockStart, Math.min(nextVal.length, origStart + deltaBeforeStart));
+  const nextEnd = Math.max(nextStart, Math.min(nextVal.length, origEnd + totalDelta));
+
+  if (document.activeElement !== textareaEl) {
+    try {
+      textareaEl.focus({ preventScroll: true });
+    } catch {
+      textareaEl.focus();
+    }
+  }
+  textareaEl.value = nextVal;
+  try {
+    textareaEl.setSelectionRange(nextStart, nextEnd);
+  } catch {
+    /* ignore */
+  }
+  if (source === "popup") resetClearConfirm();
+  handleTextChange(nextVal, source);
+  syncAllTouchIndentBars();
 }
 
 function applyTextareaIndentAction(textareaEl, source, action) {
@@ -5527,6 +5686,20 @@ function handleTextareaIndentKeydown(e, textareaEl, source) {
     return;
   }
 
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing) {
+    const lowKey = String(e.key || "").toLowerCase();
+    if (lowKey === "r") {
+      e.preventDefault();
+      applyTextareaAlignAction(textareaEl, source, "right", true);
+      return;
+    }
+    if (lowKey === "l") {
+      e.preventDefault();
+      applyTextareaAlignAction(textareaEl, source, "left", false);
+      return;
+    }
+  }
+
   if (e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey) {
     e.preventDefault();
     applyTextareaIndentAction(textareaEl, source, e.shiftKey ? "outdent" : "indent");
@@ -5543,7 +5716,9 @@ function handleTextareaIndentKeydown(e, textareaEl, source) {
   const info = parseLineIndentPrefix(rawLine);
 
   const commitKeyEdit = (nextVal, nextStart, nextEnd = nextStart) => {
+    const prevScrollTop = textareaEl.scrollTop;
     textareaEl.value = nextVal;
+    textareaEl.scrollTop = prevScrollTop;
     try {
       textareaEl.setSelectionRange(nextStart, nextEnd);
     } catch {
@@ -5564,9 +5739,24 @@ function handleTextareaIndentKeydown(e, textareaEl, source) {
         return;
       }
 
-      if (selStart >= lineStart + info.rawPrefixLen && info.rest !== "") {
-        const hasMarker = INDENT_LIST_MARKER_JS_RE.test(info.rest);
-        // Hanya penanda di Lv 0 yang turun otomatis ke [indent 1]; baris di [indent 1..5] mempertahankan levelnya (naik via Tab).
+      // Jika kursor tepat di awal teks baris (sebelum huruf pertama), sisipkan baris kosong di atasnya tanpa menambah tag indent baru.
+      if (selStart === selEnd && selStart <= lineStart + info.rawPrefixLen && info.rest !== "") {
+        const nextVal = val.slice(0, lineStart) + "\n" + val.slice(lineStart);
+        commitKeyEdit(nextVal, Math.min(nextVal.length, lineStart + 1 + info.rawPrefixLen));
+        return;
+      }
+
+      if (selStart > lineStart + info.rawPrefixLen && info.rest !== "") {
+        if (info.align === "right") {
+          const ins = "\n" + ALIGN_RIGHT_PREFIX;
+          const nextVal = val.slice(0, selStart) + ins + val.slice(selEnd);
+          commitKeyEdit(nextVal, Math.min(nextVal.length, selStart + ins.length));
+          return;
+        }
+        const atLineEnd = selStart === lineEnd && selEnd === lineEnd;
+        const hasMarker = atLineEnd && INDENT_LIST_MARKER_JS_RE.test(info.rest);
+        // Hanya penanda di Lv 0 saat Enter di akhir baris yang turun otomatis ke [indent 1];
+        // baris di [indent 1..5] mempertahankan levelnya (naik via Tab).
         const nextLevel =
           info.level > 0
             ? Math.min(MAX_INDENT_LEVEL, info.level)
@@ -5596,7 +5786,7 @@ function handleTextareaIndentKeydown(e, textareaEl, source) {
     if (!e.ctrlKey && !e.metaKey && !e.altKey) {
       if (selStart <= lineStart + info.rawPrefixLen && info.hasPrefix) {
         e.preventDefault();
-        const nextPrefix = formatIndentPrefix(Math.max(0, info.level - 1));
+        const nextPrefix = info.align === "right" ? "" : formatIndentPrefix(Math.max(0, info.level - 1));
         const nextVal = val.slice(0, lineStart) + nextPrefix + info.rest + val.slice(lineEnd);
         commitKeyEdit(nextVal, lineStart + nextPrefix.length);
         return;
@@ -5658,7 +5848,13 @@ function handleTextareaIndentKeydown(e, textareaEl, source) {
 function syncTextEditorMeta(textVal) {
   const val = String(textVal || "");
   const lines = val ? val.split("\n").length : 0;
-  const chars = val.length;
+  const visibleText = val
+    ? val
+        .split("\n")
+        .map((ln) => ln.replace(ALIGN_RIGHT_TAG_JS_RE, "").replace(INDENT_TAG_JS_RE, ""))
+        .join("\n")
+    : "";
+  const chars = visibleText.length;
   if (els.lineCount) {
     els.lineCount.textContent = `${lines} baris`;
   }
@@ -5670,8 +5866,8 @@ function syncTextEditorMeta(textVal) {
     els.textEditorChars.classList.remove("is-near-limit", "is-at-limit");
   }
   if (els.btnClearTextEditor) {
-    els.btnClearTextEditor.disabled = chars === 0;
-    if (chars === 0) resetClearConfirm();
+    els.btnClearTextEditor.disabled = val.length === 0;
+    if (val.length === 0) resetClearConfirm();
   }
   syncTableDetectedUI(val);
   syncAllTouchIndentBars();
@@ -5796,6 +5992,27 @@ if (els.textEditorTextarea) {
   els.textEditorTextarea.addEventListener("click", syncAllTouchIndentBars);
   els.textEditorTextarea.addEventListener("focus", syncAllTouchIndentBars);
 }
+
+["editor-align-bar-popup"].forEach((barId) => {
+  const bar = document.getElementById(barId);
+  if (!bar) return;
+  const preventFocusLoss = (e) => {
+    if (e.target.closest(".editor-align-btn")) {
+      e.preventDefault();
+    }
+  };
+  bar.addEventListener("pointerdown", preventFocusLoss);
+  bar.addEventListener("mousedown", preventFocusLoss);
+  bar.addEventListener("click", (e) => {
+    const btn = e.target.closest(".editor-align-btn");
+    if (!btn) return;
+    const action = btn.dataset.alignAction;
+    const targetSrc = btn.dataset.alignTarget === "popup" ? "popup" : "inline";
+    const targetEl = targetSrc === "popup" ? els.textEditorTextarea : els.textInput;
+    if (!action || !targetEl) return;
+    applyTextareaAlignAction(targetEl, targetSrc, action, action === "right");
+  });
+});
 
 ["indent-touch-bar-inline", "indent-touch-bar-popup"].forEach((barId) => {
   const bar = document.getElementById(barId);

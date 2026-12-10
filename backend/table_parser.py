@@ -19,7 +19,7 @@ from typing import AbstractSet, List, Optional, Tuple, Union
 
 
 _MD_SEP_CELL_RE = re.compile(r"^:?-{2,}:?$")
-_OPT_INDENT_TAG_RE = re.compile(r"^[ \t]*(?:\[indent[ \t]+\d+\][ \t]*)*", re.IGNORECASE)
+_OPT_INDENT_TAG_RE = re.compile(r"^[ \t]*(?:\[(?:indent[ \t]+\d+|right)\][ \t]*)*", re.IGNORECASE)
 
 
 @dataclass

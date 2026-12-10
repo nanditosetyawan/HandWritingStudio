@@ -371,6 +371,11 @@ def _join_adjacent_page_texts(cur_text: str, next_text: str, joiner: str = " ") 
         left = cur.rstrip()
     else:
         left = cur.rstrip(" \t") if sep == "\n" else cur.rstrip()
+    # Cegah duplikasi tag [right] saat paragraf rata kanan ditarik kembali ke halaman sebelumnya
+    if sep == " ":
+        last_ln = left.rsplit("\n", 1)[-1]
+        if re.match(r"^[ \t]*\[right\][ \t]*", last_ln, re.IGNORECASE):
+            nxt = re.sub(r"^[ \t]*\[right\][ \t]*", "", nxt, count=1, flags=re.IGNORECASE)
     return f"{left}{sep}{nxt}"
 
 
