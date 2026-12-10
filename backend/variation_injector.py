@@ -517,12 +517,30 @@ class VariationInjector:
         # Redam sebagian state OU antarbaris agar awal baris baru mulai dari posisi organik baru
         self._ou_state *= 0.35
 
+        # Normalisasi energi kurva agar setiap baris benar-benar punya karakter naik-turun
+        # (mencegah slope/arch/scurve saling meniadakan jadi garis datar saat slider tinggi)
+        raw_slope = u_slope * 0.28
+        raw_arch = u_arch * 0.22
+        raw_scurve = u_scurve * 0.16
+        raw_wig = (0.040 + 0.045 * abs(u_wig_a)) * (1.0 if u_wig_a >= 0.0 else -1.0)
+        sample_vals = [
+            raw_slope * (t - 0.45)
+            + raw_arch * (4.0 * t * (1.0 - t) - 0.55)
+            + raw_scurve * math.sin(2.0 * math.pi * t)
+            + raw_wig * math.sin(wig_freq * 2.0 * math.pi * t + wig_phase)
+            for t in (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
+        ]
+        raw_span = max(sample_vals) - min(sample_vals)
+        target_span = (0.28 + 0.14 * abs(u_wig_a)) * flow_eff
+        gain = target_span / max(raw_span, 0.08)
+        gain = float(np.clip(gain, 0.45 * flow_eff, 2.4 * flow_eff))
+
         self._current_line_traj = LineTrajectory(
-            base_y_ratio=float(u_y * 0.075 * flow_eff),
-            slope_ratio=float(u_slope * 0.165 * flow_eff),
-            arch_ratio=float(u_arch * 0.120 * flow_eff),
-            scurve_ratio=float(u_scurve * 0.095 * flow_eff),
-            wiggle_amp_ratio=float((0.025 + 0.035 * abs(u_wig_a)) * flow_eff),
+            base_y_ratio=float((-0.065 + u_y * 0.095) * flow_eff),
+            slope_ratio=float(raw_slope * gain),
+            arch_ratio=float(raw_arch * gain),
+            scurve_ratio=float(raw_scurve * gain),
+            wiggle_amp_ratio=float(raw_wig * gain),
             wiggle_freq=wig_freq,
             wiggle_phase=wig_phase,
             wave_phase1=float(self._line_rng.uniform(0.0, 2.0 * np.pi)),
@@ -753,23 +771,16 @@ class VariationInjector:
             eff_w = max(float(line_w or 1000.0), 160.0)
             eff_h = max(float(line_h or 48.0), 18.0)
             t = float(np.clip(float(rel_x) / eff_w, 0.0, 1.0))
+            # Tanpa double-tanh di sini — pembatasan koridor tunggal diterapkan di clamp_total_vertical_offset
             raw_ratio = (
-                (-0.032 * lf)
-                + tr.base_y_ratio
-                + tr.slope_ratio * (t - 0.42)
+                tr.base_y_ratio
+                + tr.slope_ratio * (t - 0.45)
                 + tr.arch_ratio * (4.0 * t * (1.0 - t) - 0.55)
                 + tr.scurve_ratio * math.sin(2.0 * math.pi * t)
                 + tr.wiggle_amp_ratio * math.sin(tr.wiggle_freq * 2.0 * math.pi * t + tr.wiggle_phase)
-                + (0.030 * f * lf * t)
+                + (0.040 * f * lf * t)
             )
-            # Koridor aman asimetris: tampak jelas melayang naik-turun, tetapi terbatas ketat ke bawah garis
-            up_lim = (0.26 + 0.040 * f) * lf
-            dn_lim = (0.15 + 0.030 * f) * lf
-            if raw_ratio >= 0.0:
-                clamped = dn_lim * math.tanh(raw_ratio / max(dn_lim, 1e-6))
-            else:
-                clamped = -up_lim * math.tanh((-raw_ratio) / max(up_lim, 1e-6))
-            return float(clamped * eff_h)
+            return float(raw_ratio * eff_h)
 
         extra_tilt = 0.004 * self._fatigue_t
         raw_dy = float(rel_x * (self.session.line_tilt_rad + extra_tilt))
@@ -780,8 +791,9 @@ class VariationInjector:
 
     def clamp_total_vertical_offset(self, total_dy: float, line_h: float, scale: float = 1.0) -> float:
         """
-        Batas koridor gabungan (tilt_dy + word_dy + baseline_shift_px) khusus font custom
-        agar naik-turun terasa hidup saat slider tinggi, namun tidak pernah amblas separuh huruf di bawah garis.
+        Batas koridor gabungan tunggal (soft-knee) untuk tilt_dy + word_dy + baseline_shift_px:
+        linear hingga 68% batas agar perubahan 0% -> 50% -> 85% -> 100% langsung kontras terlihat,
+        lalu melengkung halus mendekati batas agar huruf tidak pernah amblas separuh di bawah garis.
         """
         if not self.custom_micro:
             return float(total_dy)
@@ -790,11 +802,21 @@ class VariationInjector:
             return 0.0
         eff_h = max(float(line_h or 48.0), 18.0) * max(float(scale), 0.25)
         f = self._fatigue_t
-        up_cap = eff_h * (0.29 + 0.040 * f) * lf
-        dn_cap = eff_h * (0.165 + 0.030 * f) * lf
+        up_cap = eff_h * (0.38 + 0.045 * f) * lf
+        dn_cap = eff_h * (0.21 + 0.030 * f) * lf
+
+        def _soft_knee(mag: float, cap: float) -> float:
+            if cap <= 1e-6:
+                return 0.0
+            knee = 0.68 * cap
+            if mag <= knee:
+                return mag
+            rem = cap - knee
+            return knee + rem * math.tanh((mag - knee) / max(rem, 1e-6))
+
         if total_dy >= 0.0:
-            return float(dn_cap * math.tanh(total_dy / max(dn_cap, 1e-6)))
-        return float(-up_cap * math.tanh((-total_dy) / max(up_cap, 1e-6)))
+            return float(_soft_knee(total_dy, dn_cap))
+        return float(-_soft_knee(-total_dy, up_cap))
 
     def char_spacing_jitter(self, char_spacing_v: float) -> float:
         """Variasi ritme jarak antarhuruf dalam satu kata."""
@@ -881,8 +903,8 @@ class VariationInjector:
             m, f, lf = self.chaos, self._fatigue_t, self.line_flow
             flow = float(m ** 1.35)
             # Naik-turun & kemiringan antarkata diskalakan linear oleh line_flow (independen dari Natural)
-            word_tilt = float(u_tilt * (0.011 + 0.008 * f) * lf)
-            word_y = float(u_y * (0.042 + 0.022 * f) * lf)
+            word_tilt = float(u_tilt * (0.022 + 0.010 * f) * lf)
+            word_y = float(u_y * (0.095 + 0.030 * f) * lf)
             env_amp = float(self.rng.uniform(0.010, 0.024) * (m + 1.1 * f))
             ink_flow = float(self.rng.uniform(-0.04, 0.04) * (m + 1.1 * f))
             spacing_mul = float(1.0 + u_sp * (0.042 * m + 0.030 * flow + 0.075 * f))
@@ -945,12 +967,12 @@ class VariationInjector:
                     harm1 = math.sin(self._char_step * s.baseline_wave_freq + s.baseline_wave_phase + tr.wave_phase1)
                     harm2 = math.sin(self._char_step * s.baseline_wave_freq2 + s.baseline_wave_phase2 + tr.wave_phase2)
                     harm3 = math.sin(self._char_step * (s.baseline_wave_freq * self._wave_freq3_mul) + tr.wave_phase3)
-                    wave_y = (0.50 * harm1 + 0.30 * harm2 + 0.20 * harm3) * (0.022 * lf) * font_size
-                    ou_sigma = font_size * (0.013 * lf)
-                    ou_cap = max(font_size * (0.045 * lf), 0.30)
+                    wave_y = (0.50 * harm1 + 0.30 * harm2 + 0.20 * harm3) * (0.042 * lf) * font_size
+                    ou_sigma = font_size * (0.024 * lf)
+                    ou_cap = max(font_size * (0.080 * lf), 0.35)
                     self._ou_state = float(np.clip(0.74 * self._ou_state + self.rng.normal(0.0, ou_sigma), -ou_cap, ou_cap))
-                    char_bounce = float(self.rng.uniform(-1.0, 1.0)) * font_size * (0.022 * lf)
-                    pure_baseline = float(np.clip(wave_y + self._ou_state + char_bounce, -0.14 * font_size * lf, 0.10 * font_size * lf))
+                    char_bounce = float(self.rng.uniform(-1.0, 1.0)) * font_size * (0.045 * lf)
+                    pure_baseline = float(np.clip(wave_y + self._ou_state + char_bounce, -0.22 * font_size * lf, 0.15 * font_size * lf))
                 return CharVariation(
                     rotation_deg=0.0,
                     baseline_shift_px=pure_baseline,
@@ -1017,13 +1039,13 @@ class VariationInjector:
                 harm1 = math.sin(self._char_step * s.baseline_wave_freq + s.baseline_wave_phase + tr.wave_phase1)
                 harm2 = math.sin(self._char_step * s.baseline_wave_freq2 + s.baseline_wave_phase2 + tr.wave_phase2)
                 harm3 = math.sin(self._char_step * (s.baseline_wave_freq * self._wave_freq3_mul) + tr.wave_phase3)
-                wave_amp = (0.022 + 0.014 * f) * lf
+                wave_amp = (0.042 + 0.018 * f) * lf
                 wave_y = (0.50 * harm1 + 0.30 * harm2 + 0.20 * harm3) * wave_amp * font_size
-                ou_sigma = font_size * (0.013 + 0.009 * f) * lf
-                ou_cap = max(font_size * (0.045 + 0.025 * f) * lf, 0.30)
+                ou_sigma = font_size * (0.024 + 0.012 * f) * lf
+                ou_cap = max(font_size * (0.080 + 0.030 * f) * lf, 0.35)
                 self._ou_state = float(np.clip(0.74 * self._ou_state + self.rng.normal(0.0, ou_sigma), -ou_cap, ou_cap))
-                char_bounce = u_bounce * font_size * (0.022 + 0.014 * f) * lf
-                baseline = float(np.clip(wave_y + self._ou_state + char_bounce, -0.14 * font_size * lf, 0.10 * font_size * lf))
+                char_bounce = u_bounce * font_size * (0.045 + 0.018 * f) * lf
+                baseline = float(np.clip(wave_y + self._ou_state + char_bounce, -0.22 * font_size * lf, 0.15 * font_size * lf))
 
             # Mikro-skala & aspek tetap sangat ketat agar anatomi huruf asli 98% utuh
             env_delta = 0.0
