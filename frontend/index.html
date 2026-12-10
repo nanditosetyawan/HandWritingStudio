@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=65" />
+  <link rel="stylesheet" href="/static/style.css?v=69" />
 </head>
 <body>
   <!-- Splash Loading Screen (Monochrome White & Black) -->
@@ -158,7 +158,8 @@
     </section>
 
     <div id="workspace-grid" class="grid hidden">
-      <!-- Left: Controls -->
+      <!-- Left: Controls (scrollable card lane khusus tab Control Panel) -->
+      <div id="controls-scroll-col" class="controls-scroll-col is-controls-scroll">
       <section class="panel controls">
         <div class="controls-header" role="tablist" aria-label="Mode Pengaturan Kertas">
           <button
@@ -373,6 +374,71 @@
                     <button type="button" class="pill" data-table-border="minimal" title="Garis vertikal kolom &amp; bawah header saja">Minimal</button>
                     <button type="button" class="pill" data-table-border="none" title="Tanpa garis tabel (hanya tata letak kolom)">Tanpa</button>
                   </div>
+                </div>
+              </div>
+
+              <!-- Tipe-X Kertas (tepat di atas 3. Gaya Tulisan; per halaman, di bawah tinta & ikut Filter) -->
+              <div class="field-group tipex-field-group" id="tipex-field-group">
+                <div class="tipex-box" id="tipex-box">
+                  <button
+                    type="button"
+                    id="btn-tipex-toggle"
+                    class="tipex-toggle-btn"
+                    aria-pressed="false"
+                    title="Aktifkan Tipe-X Kertas untuk menempel pita koreksi putih lurus di bawah teks"
+                  >
+                    <span class="tipex-toggle-left">
+                      <span class="tipex-icon-badge" aria-hidden="true">
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                          <path d="M4.5 13.8C4.5 9.8 7.5 7 11.4 7h4.8c2.6 0 4.6 2 4.6 4.5S18.8 16 16.2 16H9.8c-3.1 0-5.3-.9-5.3-2.2Z" />
+                          <path d="M5.2 14.6L2.2 16.3a.6.6 0 0 0 .3 1.1h4.1" />
+                          <circle cx="11.4" cy="11.6" r="2.2" />
+                          <circle cx="16.4" cy="11.6" r="1.4" />
+                        </svg>
+                      </span>
+                      <span class="tipex-toggle-copy">
+                        <span class="tipex-toggle-title">Tipe-X Kertas</span>
+                        <span class="tipex-toggle-sub" id="tipex-sub-label">Tempel pita putih lurus di bawah teks</span>
+                      </span>
+                    </span>
+                    <span id="tipex-status-badge" class="tipex-status-badge">OFF</span>
+                  </button>
+
+                  <div id="tipex-tools-row" class="tipex-tools-row hidden">
+                    <div class="pill-group tipex-width-group" id="tipex-width-group" role="group" aria-label="Lebar pita Tipe-X">
+                      <button type="button" class="pill" data-tipex-width="thin">Tipis</button>
+                      <button type="button" class="pill active" data-tipex-width="medium">Sedang</button>
+                      <button type="button" class="pill" data-tipex-width="wide">Lebar</button>
+                    </div>
+                    <div class="tipex-action-btns">
+                      <button
+                        type="button"
+                        id="btn-tipex-undo"
+                        class="btn-outline btn-xs tipex-act-btn"
+                        title="Batalkan coretan Tipe-X terakhir (Ctrl+Z)"
+                        disabled
+                      >
+                        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M4 6.5H10.5a3 3 0 1 1 0 6H7.5" />
+                          <polyline points="6.5 4 4 6.5 6.5 9" />
+                        </svg>
+                        <span>Undo</span>
+                      </button>
+                      <button
+                        type="button"
+                        id="btn-tipex-clear"
+                        class="btn-outline btn-xs tipex-act-btn"
+                        title="Hapus semua Tipe-X di halaman ini"
+                        disabled
+                      >
+                        <span>Hapus</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <p id="tipex-gesture-hint" class="tipex-gesture-hint hidden">
+                    Mouse: klik kiri + seret · Touchpad: tap 1 jari 2× tahan + seret · <kbd>Esc</kbd> selesai
+                  </p>
                 </div>
               </div>
             </div>
@@ -813,6 +879,7 @@
           </div>
         </div>
       </section>
+      </div><!-- /controls-scroll-col -->
 
       <!-- Right: Preview -->
       <section class="panel preview-panel">
@@ -2066,7 +2133,42 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=65"></script>
-  <script src="/static/custom-fonts.js?v=65"></script>
+  <!-- Tipe-X Floating Live Strip & Dispenser + Shooter Reticle Overlay -->
+  <div id="tipex-live-strip" class="tipex-live-strip hidden" aria-hidden="true">
+    <span class="tipex-live-cap tipex-live-cap-start"></span>
+    <span class="tipex-live-cap tipex-live-cap-end"></span>
+  </div>
+
+  <div id="tipex-cursor-layer" class="tipex-cursor-layer hidden" aria-hidden="true">
+    <div class="tipex-shooter" id="tipex-shooter">
+      <span class="tipex-shooter-band"></span>
+      <span class="tipex-shooter-bracket tipex-shooter-bracket-top"></span>
+      <span class="tipex-shooter-bracket tipex-shooter-bracket-bot"></span>
+      <span class="tipex-shooter-dot"></span>
+    </div>
+    <div class="tipex-dispenser-wrap" id="tipex-dispenser-wrap">
+      <svg class="tipex-dispenser-svg" width="52" height="34" viewBox="0 0 64 42" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <!-- Chisel applicator nose touching shooter (0, 21) -->
+        <path d="M1.5 18.2L12.5 15.6V26.4L1.5 23.8C.7 23.6.7 18.4 1.5 18.2Z" fill="#ffffff" stroke="#18181b" stroke-width="1.65" stroke-linejoin="round" />
+        <line x1="2.2" y1="18.6" x2="2.2" y2="23.4" stroke="#18181b" stroke-width="1.6" stroke-linecap="round" />
+        <!-- Translucent outer body shell (correction tape dispenser side profile) -->
+        <path d="M12 14.5C15.5 8.5 24 5.5 34.5 5.5H47C55.2 5.5 61 11.8 61 20.5C61 29.2 55.2 35.5 47 35.5H31.5C22.2 35.5 15 31.8 12 26.8V14.5Z" fill="rgba(250, 250, 252, 0.94)" stroke="#18181b" stroke-width="1.85" stroke-linejoin="round" />
+        <!-- Top ergonomic dark grip bar -->
+        <path d="M22 7.2H45.5C50.8 7.2 54.8 9.8 56.8 13.4H21.2C20.2 11 20.6 8.5 22 7.2Z" fill="#202124" />
+        <!-- Inner white correction tape supply wheel -->
+        <circle cx="43.5" cy="22.8" r="8.2" fill="#ffffff" stroke="#3f3f46" stroke-width="1.5" />
+        <circle cx="43.5" cy="22.8" r="3.6" fill="#e4e4e7" stroke="#27272a" stroke-width="1.35" />
+        <!-- Inner take-up spool gear -->
+        <circle cx="25.5" cy="22.5" r="5.1" fill="#f4f4f5" stroke="#52525b" stroke-width="1.4" />
+        <circle cx="25.5" cy="22.5" r="2" fill="#202124" />
+        <!-- White ribbon path from supply spool to nose -->
+        <path d="M35.6 25.4L12.5 23.6" stroke="#d4d4d8" stroke-width="2" stroke-linecap="round" />
+        <path d="M12.5 18.8L22.4 18.6" stroke="#a1a1aa" stroke-width="1.4" stroke-linecap="round" />
+      </svg>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=71"></script>
+  <script src="/static/custom-fonts.js?v=67"></script>
 </body>
 </html>

@@ -11,7 +11,7 @@ import math
 import cv2
 import numpy as np
 from PIL import Image
-from typing import Union
+from typing import Optional, Union
 
 VALID_FILTERS = ("none", "scan", "bright", "warm", "cool", "contrast")
 
@@ -42,70 +42,108 @@ def _smooth_illumination(img_bgr: np.ndarray) -> np.ndarray:
     return cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_CUBIC)
 
 
-def _apply_preset_bgr(img_bgr: np.ndarray, filter_name: str) -> np.ndarray:
-    """Terapkan preset filter secara penuh (100%) pada salinan baru array BGR."""
+def _soft_shoulder(arr: np.ndarray, knee: float = 226.0, ceil: float = 251.0) -> np.ndarray:
+    """Rolloff highlight lembut ala kurva kamera agar kertas terang & Tipe-X tidak clipping datar 255."""
+    over = np.maximum(arr - knee, 0.0)
+    span = max(ceil - knee, 1.0)
+    compressed = knee + span * (1.0 - np.exp(-over / span))
+    return np.where(arr > knee, compressed, arr)
+
+
+def _ink_preserving_equalize(
+    img_f: np.ndarray,
+    bg_luma: np.ndarray,
+    target_white: float = 236.0,
+    max_gain: float = 1.48,
+    ink_gain_floor: float = 0.28,
+) -> np.ndarray:
+    """
+    Ratakan pencahayaan kertas berdasarkan medan cahaya kertas asli,
+    sambil menjaga ketebalan & kepekatan tinta gelap (tidak ikut pudar/menipis saat bayangan diangkat).
+    """
+    raw_gain = np.clip(target_white / np.maximum(bg_luma, 42.0), 0.90, max_gain)
+    pix_luma = np.mean(img_f, axis=2, keepdims=True) / 255.0
+    # Berat 0.0 pada inti tinta gelap, naik mulus ke 1.0 pada kertas & pita Tipe-X
+    tone_w = np.clip((pix_luma - 0.14) / 0.42, 0.0, 1.0)
+    eff_gain = 1.0 + (raw_gain - 1.0) * (ink_gain_floor + (1.0 - ink_gain_floor) * tone_w)
+    return img_f * eff_gain
+
+
+def _apply_preset_bgr(
+    img_bgr: np.ndarray,
+    filter_name: str,
+    ref_bgr: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Terapkan preset filter fotografis secara penuh (100%) pada salinan baru array BGR."""
     if filter_name == "none" or filter_name not in VALID_FILTERS:
         return img_bgr.copy()
 
     img_f = img_bgr.astype(np.float32)
+    illum_src = ref_bgr if (ref_bgr is not None and ref_bgr.shape[:2] == img_bgr.shape[:2]) else img_bgr
 
     if filter_name == "scan":
         gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-        bg = _smooth_illumination(gray)
-        norm = ((gray + 12.0) / np.maximum(bg + 12.0, 28.0)) * 248.0
+        ref_gray = cv2.cvtColor(illum_src, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        bg = _smooth_illumination(ref_gray)
+        norm = ((gray + 14.0) / np.maximum(bg + 14.0, 32.0)) * 246.0
         norm = np.clip(norm, 0.0, 255.0)
 
-        blur_s = cv2.GaussianBlur(norm, (0, 0), 1.0)
-        sharp = np.clip(norm + 0.38 * (norm - blur_s), 0.0, 255.0)
+        blur_s = cv2.GaussianBlur(norm, (0, 0), 0.95)
+        sharp = np.clip(norm + 0.22 * (norm - blur_s), 0.0, 255.0)
 
-        white_pt = max(float(np.percentile(sharp, 85)) * 0.96, 185.0)
-        black_pt = min(max(float(np.percentile(sharp, 1.5)), 55.0), white_pt - 50.0)
+        white_pt = max(float(np.percentile(sharp, 85)) * 0.96, 188.0)
+        black_pt = min(max(float(np.percentile(sharp, 1.5)), 48.0), white_pt - 55.0)
         t = np.clip((sharp - black_pt) / max(white_pt - black_pt, 1.0), 0.0, 1.0)
-        mapped = np.clip((t ** 1.75) * 255.0, 0.0, 255.0).astype(np.uint8)
+        mapped = np.clip((t ** 1.55) * 255.0, 0.0, 255.0).astype(np.uint8)
         return cv2.cvtColor(mapped, cv2.COLOR_GRAY2BGR)
 
     if filter_name == "bright":
-        bg = _smooth_illumination(img_bgr)
+        # Estimasi cahaya dari kertas asli (nol halo gelap di sekeliling Tipe-X/teks)
+        bg = _smooth_illumination(illum_src)
         bg_luma = np.mean(bg, axis=2, keepdims=True)
-        norm = img_f * (244.0 / np.maximum(bg_luma, 32.0))
-        norm = np.clip(norm * 0.82 + img_f * 0.18 + 6.0, 0.0, 255.0)
-        norm = np.clip((norm - 10.0) * (255.0 / 236.0), 0.0, 255.0)
-        return norm.astype(np.uint8)
+        eq = _ink_preserving_equalize(img_f, bg_luma, target_white=237.0, max_gain=1.50, ink_gain_floor=0.26)
+        blended = eq * 0.84 + img_f * 0.16
+        # Kurva highlight fotografis: kertas jadi putih cerah bersih, Tipe-X tetap punya serat matte (tidak flat 255), tinta tetap pekat
+        out = _soft_shoulder(blended, knee=226.0, ceil=250.0)
+        return np.clip(out, 0.0, 255.0).astype(np.uint8)
 
     if filter_name == "warm":
-        bg = _smooth_illumination(img_bgr)
+        bg = _smooth_illumination(illum_src)
         bg_luma = np.mean(bg, axis=2, keepdims=True)
-        flat = img_f * (238.0 / np.maximum(bg_luma, 36.0))
-        base = img_f * 0.55 + np.clip(flat, 0.0, 255.0) * 0.45
-
+        eq = _ink_preserving_equalize(img_f, bg_luma, target_white=234.0, max_gain=1.38, ink_gain_floor=0.32)
+        base = img_f * 0.52 + eq * 0.48
+        # Pewarnaan multiplikatif + lift krem berbobok highlight agar tinta gelap tetap pekat (tidak berkabut merah)
+        hw = np.clip(np.mean(base, axis=2, keepdims=True) / 255.0, 0.0, 1.0) ** 1.25
         out = np.empty_like(base)
-        out[:, :, 0] = base[:, :, 0] * 0.74 - 6.0
-        out[:, :, 1] = base[:, :, 1] * 0.99 + 8.0
-        out[:, :, 2] = base[:, :, 2] * 1.05 + 18.0
+        out[:, :, 0] = base[:, :, 0] * 0.78 - 4.0 * hw[:, :, 0]
+        out[:, :, 1] = base[:, :, 1] * 0.99 + 6.0 * hw[:, :, 0]
+        out[:, :, 2] = base[:, :, 2] * 1.07 + 13.0 * hw[:, :, 0]
+        out = _soft_shoulder(out, knee=228.0, ceil=251.0)
         return np.clip(out, 0.0, 255.0).astype(np.uint8)
 
     if filter_name == "cool":
-        bg = _smooth_illumination(img_bgr)
+        bg = _smooth_illumination(illum_src)
         bg_luma = np.mean(bg, axis=2, keepdims=True)
-        flat = img_f * (240.0 / np.maximum(bg_luma, 36.0))
-        base = img_f * 0.45 + np.clip(flat, 0.0, 255.0) * 0.55
-
+        eq = _ink_preserving_equalize(img_f, bg_luma, target_white=236.0, max_gain=1.40, ink_gain_floor=0.32)
+        base = img_f * 0.44 + eq * 0.56
+        hw = np.clip(np.mean(base, axis=2, keepdims=True) / 255.0, 0.0, 1.0) ** 1.25
         out = np.empty_like(base)
-        out[:, :, 0] = base[:, :, 0] * 1.07 + 16.0
-        out[:, :, 1] = base[:, :, 1] * 1.01 + 5.0
-        out[:, :, 2] = base[:, :, 2] * 0.87 - 8.0
+        out[:, :, 0] = base[:, :, 0] * 1.07 + 12.0 * hw[:, :, 0]
+        out[:, :, 1] = base[:, :, 1] * 1.01 + 4.0 * hw[:, :, 0]
+        out[:, :, 2] = base[:, :, 2] * 0.89 - 5.0 * hw[:, :, 0]
+        out = _soft_shoulder(out, knee=228.0, ceil=251.0)
         return np.clip(out, 0.0, 255.0).astype(np.uint8)
 
     if filter_name == "contrast":
         lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)
         l_ch, a_ch, b_ch = cv2.split(lab)
-        clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
+        clahe = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(8, 8))
         l_eq = clahe.apply(l_ch)
-        l_mix = cv2.addWeighted(l_ch, 0.45, l_eq, 0.55, 0)
+        l_mix = cv2.addWeighted(l_ch, 0.50, l_eq, 0.50, 0)
         merged = cv2.cvtColor(cv2.merge((l_mix, a_ch, b_ch)), cv2.COLOR_LAB2BGR).astype(np.float32)
-        blur = cv2.GaussianBlur(merged, (0, 0), 1.1)
-        sharp = np.clip(merged + 0.30 * (merged - blur), 0.0, 255.0)
-        return sharp.astype(np.uint8)
+        blur = cv2.GaussianBlur(merged, (0, 0), 1.05)
+        sharp = _soft_shoulder(merged + 0.18 * (merged - blur), knee=230.0, ceil=252.0)
+        return np.clip(sharp, 0.0, 255.0).astype(np.uint8)
 
     return img_bgr.copy()
 
@@ -174,6 +212,7 @@ def apply_paper_filter(
     brightness: float = 0.0,
     shadows: float = 0.0,
     saturation: float = 0.0,
+    ref_paper_img: Optional[Union[Image.Image, np.ndarray]] = None,
 ) -> Union[Image.Image, np.ndarray]:
     """
     Terapkan preset filter + opacity + penyesuaian kustom (kontras, cahaya, bayangan, saturasi)
@@ -202,8 +241,15 @@ def apply_paper_filter(
     else:
         bgr = paper_img.copy()
 
+    ref_bgr: Optional[np.ndarray] = None
+    if ref_paper_img is not None:
+        if isinstance(ref_paper_img, Image.Image):
+            ref_bgr = cv2.cvtColor(np.array(ref_paper_img.convert("RGB"), dtype=np.uint8), cv2.COLOR_RGB2BGR)
+        else:
+            ref_bgr = ref_paper_img
+
     if has_preset:
-        filtered_bgr = _apply_preset_bgr(bgr, fname)
+        filtered_bgr = _apply_preset_bgr(bgr, fname, ref_bgr=ref_bgr)
         if alpha < 0.995:
             out_bgr = cv2.addWeighted(filtered_bgr, alpha, bgr, 1.0 - alpha, 0.0)
         else:

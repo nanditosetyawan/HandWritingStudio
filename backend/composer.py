@@ -14,6 +14,7 @@ import datetime
 import zipfile
 from pathlib import Path
 from typing import Callable, List, Tuple, Optional, Sequence
+import numpy as np
 from PIL import Image, ImageFilter
 
 from watermark import apply_watermark
@@ -91,8 +92,12 @@ def _build_composited_image(
     else:
         paper_pil = paper_img.convert("RGB")
 
+    if not rendered_lines:
+        return paper_pil
+
     paper_w, paper_h = paper_pil.size
     overlay = Image.new("RGBA", (paper_w, paper_h), (0, 0, 0, 0))
+    has_ink = False
 
     for item in rendered_lines:
         if len(item) == 3:
@@ -121,9 +126,23 @@ def _build_composited_image(
         dst_x = max(0, paste_x)
         dst_y = max(0, paste_y)
         overlay.alpha_composite(patch, dest=(dst_x, dst_y))
+        has_ink = True
 
-    result = Image.alpha_composite(paper_pil.convert("RGBA"), overlay)
-    return result.convert("RGB")
+    if not has_ink:
+        return paper_pil
+
+    # Komposisi fisika serapan tinta (soft-multiply + adaptasi cahaya kertas lokal):
+    # tinta menyatu dengan serat & bayangan kertas maupun pita Tipe-X, tidak terasa seperti tempelan datar
+    paper_arr = np.asarray(paper_pil, dtype=np.float32)
+    ov_arr = np.asarray(overlay, dtype=np.float32)
+    alpha = ov_arr[:, :, 3:4] / 255.0
+    ink_rgb = ov_arr[:, :, :3]
+    paper_illum = np.clip(np.mean(paper_arr, axis=2, keepdims=True) / 236.0, 0.42, 1.06)
+    mult_ink = (paper_arr * ink_rgb) / 255.0
+    lit_ink = ink_rgb * (0.30 + 0.70 * paper_illum)
+    physical_ink = 0.68 * mult_ink + 0.32 * lit_ink
+    out_arr = paper_arr * (1.0 - alpha) + physical_ink * alpha
+    return Image.fromarray(np.clip(out_arr, 0.0, 255.0).astype(np.uint8), mode="RGB")
 
 
 def compose(
@@ -134,10 +153,11 @@ def compose(
     jpeg_quality: int = 97,
     watermark: bool = False,
     progress_cb: Optional[Callable[[dict], None]] = None,
+    pre_composited_rgb: Optional[Image.Image] = None,
 ) -> Path:
     """Composite dan simpan hasil HD ke folder output/ (JPG + PNG + PDF)."""
     _emit_progress(progress_cb, 62, "composite", "Menggabungkan tulisan dengan kertas...")
-    result_rgb = _build_composited_image(paper_img, rendered_lines)
+    result_rgb = pre_composited_rgb.convert("RGB") if pre_composited_rgb is not None else _build_composited_image(paper_img, rendered_lines)
     if watermark:
         _emit_progress(progress_cb, 72, "watermark", "Menambahkan lapisan watermark...")
         result_rgb = apply_watermark(result_rgb)
@@ -373,14 +393,12 @@ def compose_batch(
         owned_watermarked.clear()
 
 
-def compose_preview(
-    paper_img,
-    rendered_lines: List[Tuple],
+def encode_preview_b64(
+    rgb_img: Image.Image,
     max_size: int = 2000,
 ) -> str:
-    """Buat preview HD cepat (base64 JPEG 4:4:4 tanpa chroma blur) tanpa menulis ke disk."""
-    result_rgb = _build_composited_image(paper_img, rendered_lines)
-
+    """Encode gambar RGB komposisi final menjadi base64 JPEG 4:4:4 tajam tanpa menulis ke disk."""
+    result_rgb = rgb_img.convert("RGB")
     w, h = result_rgb.size
     scale = min(max_size / w, max_size / h, 1.0)
     if scale < 1.0:
@@ -391,3 +409,13 @@ def compose_preview(
     buf = io.BytesIO()
     result_rgb.save(buf, "JPEG", quality=95, subsampling=0, optimize=True)
     return base64.b64encode(buf.getvalue()).decode()
+
+
+def compose_preview(
+    paper_img,
+    rendered_lines: List[Tuple],
+    max_size: int = 2000,
+) -> str:
+    """Buat preview HD cepat (base64 JPEG 4:4:4 tanpa chroma blur) tanpa menulis ke disk."""
+    result_rgb = _build_composited_image(paper_img, rendered_lines)
+    return encode_preview_b64(result_rgb, max_size=max_size)

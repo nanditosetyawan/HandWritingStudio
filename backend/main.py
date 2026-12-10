@@ -256,6 +256,7 @@ async def render_live_endpoint(
     variant_prob: float = Form(0.0),
     font_scale: float = Form(1.0),
     line_flow: float = Form(0.5),
+    tipex_strokes: str = Form("[]"),
 ):
     """Render live cepat saat user mengetik (tanpa re-upload / tulis disk)."""
     if ink_weight not in ("thin", "normal", "bold"):
@@ -320,6 +321,7 @@ async def render_live_endpoint(
             variant_prob=eff_var_prob,
             font_scale=eff_font_scale,
             line_flow=eff_line_flow,
+            tipex_strokes=tipex_strokes,
             cancel_check=cancel_fn,
         )
         return JSONResponse(content=result)
@@ -395,6 +397,7 @@ async def _prepare_single_kwargs(
     variant_prob: float = 0.0,
     font_scale: float = 1.0,
     line_flow: float = 0.5,
+    tipex_strokes: str = "[]",
 ) -> dict:
     watermark_on = _parse_bool_flag(watermark, False)
     crop_on = _parse_bool_flag(crop_paper, True)
@@ -468,6 +471,7 @@ async def _prepare_single_kwargs(
         "variant_prob": eff_var_prob,
         "font_scale": eff_font_scale,
         "line_flow": eff_line_flow,
+        "tipex_strokes": tipex_strokes,
     }
 
 
@@ -668,6 +672,7 @@ async def render_handwriting(
     variant_prob: float = Form(0.0),
     font_scale: float = Form(1.0),
     line_flow: float = Form(0.5),
+    tipex_strokes: str = Form("[]"),
 ):
     """Export full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
     kwargs = await _prepare_single_kwargs(
@@ -700,6 +705,7 @@ async def render_handwriting(
         variant_prob=variant_prob,
         font_scale=font_scale,
         line_flow=line_flow,
+        tipex_strokes=tipex_strokes,
     )
 
     try:
@@ -751,6 +757,7 @@ async def render_handwriting_stream(
     variant_prob: float = Form(0.0),
     font_scale: float = Form(1.0),
     line_flow: float = Form(0.5),
+    tipex_strokes: str = Form("[]"),
 ):
     """Export tunggal dengan stream progres NDJSON realtime."""
     kwargs = await _prepare_single_kwargs(
@@ -783,6 +790,7 @@ async def render_handwriting_stream(
         variant_prob=variant_prob,
         font_scale=font_scale,
         line_flow=line_flow,
+        tipex_strokes=tipex_strokes,
     )
     return _stream_ndjson_export(
         lambda cb: _format_single_result(pipeline.run(progress_cb=cb, **kwargs)),

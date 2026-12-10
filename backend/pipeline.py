@@ -17,6 +17,7 @@ from PIL import Image
 
 from paper_detector import detect_paper, PaperDetectionResult
 from paper_filter import apply_paper_filter, VALID_FILTERS, _safe_unit
+from tipex_renderer import apply_tipex_to_paper, normalize_tipex_strokes
 from line_detector import detect_lines, annotate_lines, LineRegion
 from style_manager import load_style
 from variation_injector import pick_filtered_seed
@@ -32,6 +33,7 @@ from composer import (
     ExportCancelledError,
     compose,
     compose_preview,
+    encode_preview_b64,
     build_zip_bundle,
     _build_composited_image,
     compose_batch,
@@ -527,6 +529,44 @@ def _get_or_render_canonical_lines(
     ).rendered_lines
 
 
+def _compose_page_with_tipex_and_filter(
+    cached: dict,
+    rendered_lines: list,
+    tipex_strokes: tuple,
+    filter_name: str,
+    opacity: float,
+    contrast: float,
+    brightness: float,
+    shadows: float,
+    saturation: float,
+) -> Image.Image:
+    """
+    Alur komposisi fisik realistis (preview == export 100%):
+      1. Kertas asli (warped_pil)
+      2. Tempel pita Tipe-X kertas di atas permukaan kertas (menutup garis buku di bawah kata)
+      3. Tempel tinta tulisan tangan DI ATAS kertas + Tipe-X (kata di atas Tipe-X tetap jelas)
+      4. Terapkan tab Filter ke KESELURUHAN komposisi (kertas + Tipe-X + tinta menyatu alami)
+    """
+    base_pil = cached.get("warped_pil")
+    if base_pil is None:
+        base_pil = _cv2_to_pil(cached["warped"])
+        cached["warped_pil"] = base_pil
+
+    paper_layer = apply_tipex_to_paper(base_pil, tipex_strokes) if tipex_strokes else base_pil
+    composited_rgb = _build_composited_image(paper_layer, rendered_lines)
+    filtered_rgb = apply_paper_filter(
+        composited_rgb,
+        filter_name=filter_name,
+        opacity=opacity,
+        contrast=contrast,
+        brightness=brightness,
+        shadows=shadows,
+        saturation=saturation,
+        ref_paper_img=base_pil,
+    )
+    return filtered_rgb if isinstance(filtered_rgb, Image.Image) else _cv2_to_pil(filtered_rgb)
+
+
 def render_live(
     paper_id: str,
     text: str,
@@ -553,6 +593,7 @@ def render_live(
     variant_prob: float = 0.0,
     font_scale: float = 1.0,
     line_flow: float = 0.5,
+    tipex_strokes: Any = None,
     cancel_check: Optional[Callable[[], bool]] = None,
 ) -> dict:
     """Render live cepat menggunakan kanvas kanonik & cache baris tulisan (preview == export)."""
@@ -577,6 +618,7 @@ def render_live(
     eff_var_prob = _safe_unit(variant_prob, 0.0, 1.0, 0.0)
     eff_font_scale = _safe_unit(font_scale, 0.65, 1.35, 1.0)
     eff_line_flow = _safe_unit(line_flow, 0.0, 1.0, 0.5)
+    eff_tipex = normalize_tipex_strokes(tipex_strokes)
     eff_filter = paper_filter if paper_filter in VALID_FILTERS else "none"
     eff_border = table_border if table_border in VALID_TABLE_BORDERS else "grid"
     eff_opacity = _safe_unit(filter_opacity, 0.0, 1.0, 1.0)
@@ -680,13 +722,10 @@ def render_live(
                     pulled_remaining_next = cand_tail
                     pulled_remaining_cont_indent = 0.0
 
-    base_pil = cached.get("warped_pil")
-    if base_pil is None:
-        base_pil = _cv2_to_pil(cached["warped"])
-        cached["warped_pil"] = base_pil
-
-    filtered_base = apply_paper_filter(
-        cached["warped"],
+    final_rgb = _compose_page_with_tipex_and_filter(
+        cached=cached,
+        rendered_lines=rendered_lines,
+        tipex_strokes=eff_tipex,
         filter_name=eff_filter,
         opacity=eff_opacity,
         contrast=eff_contrast,
@@ -694,8 +733,7 @@ def render_live(
         shadows=eff_shadows,
         saturation=eff_saturation,
     )
-    paper_for_preview = base_pil if filtered_base is cached["warped"] else filtered_base
-    preview_b64 = compose_preview(paper_for_preview, rendered_lines, max_size=2000)
+    preview_b64 = encode_preview_b64(final_rgb, max_size=2000)
     return {
         "preview_b64": preview_b64,
         "lines_detected": len(line_regions),
@@ -721,6 +759,7 @@ def render_live(
         "variant_prob": eff_var_prob,
         "font_scale": eff_font_scale,
         "line_flow": eff_line_flow,
+        "tipex_count": len(eff_tipex),
         "paper_filter": eff_filter,
         "filter_opacity": eff_opacity,
         "table_border": eff_border,
@@ -755,6 +794,7 @@ def _render_fullres_page_image(
     variant_prob: float = 0.0,
     font_scale: float = 1.0,
     line_flow: float = 0.5,
+    tipex_strokes: Any = None,
 ) -> dict:
     """Siapkan komposisi RGB resolusi penuh beserta metadata untuk satu halaman."""
     cached = _cache_get(paper_id) if paper_id else None
@@ -790,6 +830,7 @@ def _render_fullres_page_image(
     eff_var_prob = _safe_unit(variant_prob, 0.0, 1.0, 0.0)
     eff_font_scale = _safe_unit(font_scale, 0.65, 1.35, 1.0)
     eff_line_flow = _safe_unit(line_flow, 0.0, 1.0, 0.5)
+    eff_tipex = normalize_tipex_strokes(tipex_strokes)
     eff_filter = paper_filter if paper_filter in VALID_FILTERS else "none"
     eff_opacity = _safe_unit(filter_opacity, 0.0, 1.0, 1.0)
     eff_contrast = _safe_unit(filter_contrast, -1.0, 1.0, 0.0)
@@ -817,8 +858,10 @@ def _render_fullres_page_image(
         line_flow=eff_line_flow,
     )
 
-    filtered_warped = apply_paper_filter(
-        warped,
+    final_rgb = _compose_page_with_tipex_and_filter(
+        cached=cached,
+        rendered_lines=rendered_lines,
+        tipex_strokes=eff_tipex,
         filter_name=eff_filter,
         opacity=eff_opacity,
         contrast=eff_contrast,
@@ -826,18 +869,12 @@ def _render_fullres_page_image(
         shadows=eff_shadows,
         saturation=eff_saturation,
     )
-    if filtered_warped is warped:
-        base_pil = cached.get("warped_pil")
-        if base_pil is None:
-            base_pil = _cv2_to_pil(warped)
-            cached["warped_pil"] = base_pil
-        filtered_warped = base_pil
 
     return {
         "cached": cached,
         "line_regions": line_regions,
         "rendered_lines": rendered_lines,
-        "filtered_warped": filtered_warped,
+        "final_rgb": final_rgb,
         "eff_start": eff_start,
         "clamped_chaos": clamped_chaos,
         "eff_filter": eff_filter,
@@ -875,6 +912,7 @@ def run(
     variant_prob: float = 0.0,
     font_scale: float = 1.0,
     line_flow: float = 0.5,
+    tipex_strokes: Any = None,
     progress_cb: Optional[Callable[[dict], None]] = None,
 ) -> dict:
     """Export hasil full-resolution ke folder output/ (JPG + PNG + PDF, opsional ZIP)."""
@@ -884,6 +922,7 @@ def run(
     eff_var_prob = _safe_unit(variant_prob, 0.0, 1.0, 0.0)
     eff_font_scale = _safe_unit(font_scale, 0.65, 1.35, 1.0)
     eff_line_flow = _safe_unit(line_flow, 0.0, 1.0, 0.5)
+    eff_tipex = normalize_tipex_strokes(tipex_strokes)
     page_data = _render_fullres_page_image(
         image_bytes=image_bytes,
         text=text,
@@ -911,20 +950,22 @@ def run(
         variant_prob=eff_var_prob,
         font_scale=eff_font_scale,
         line_flow=eff_line_flow,
+        tipex_strokes=eff_tipex,
     )
     cached = page_data["cached"]
     line_regions = page_data["line_regions"]
     rendered_lines = page_data["rendered_lines"]
-    filtered_warped = page_data["filtered_warped"]
+    final_rgb = page_data["final_rgb"]
 
     out_path = compose(
-        paper_img=filtered_warped,
-        rendered_lines=rendered_lines,
+        paper_img=final_rgb,
+        rendered_lines=[],
         output_filename=output_filename,
         watermark=bool(watermark),
         progress_cb=progress_cb,
+        pre_composited_rgb=final_rgb,
     )
-    preview_b64 = compose_preview(filtered_warped, rendered_lines, max_size=2000)
+    preview_b64 = encode_preview_b64(final_rgb, max_size=2000)
 
     zip_path = None
     if zip_formats and len(zip_formats) >= 2:
@@ -1049,6 +1090,7 @@ def run_batch(
                 variant_prob=float(cfg.get("variant_prob") or 0.0),
                 font_scale=float(cfg.get("font_scale", 1.0) if cfg.get("font_scale") is not None else 1.0),
                 line_flow=float(cfg.get("line_flow", 0.5) if cfg.get("line_flow") is not None else 0.5),
+                tipex_strokes=cfg.get("tipex_strokes"),
             )
             _emit_progress(
                 progress_cb,
@@ -1058,10 +1100,7 @@ def run_batch(
                 current_page=idx + 1,
                 total_pages=n_total,
             )
-            rgb_img = _build_composited_image(
-                page_data["filtered_warped"],
-                page_data["rendered_lines"],
-            )
+            rgb_img = page_data["final_rgb"]
             page_data.clear()
             rgb_pages.append(rgb_img)
 

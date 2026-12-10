@@ -64,6 +64,7 @@ function createBlankPage(defaultStyleName = "casual", sharedFilter = null) {
     randCapsLetters: "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
     lineFlow: 50,
     variantProb: 50,
+    tipexStrokes: [],
     _lastRenderedPageIdx: 0,
     chaos: 1.0,
     filter: sharedFilter ? cloneFilter(sharedFilter) : defaultFilterState(),
@@ -106,6 +107,8 @@ const state = {
   downloadFormats: new Set(),
   downloadInFlight: false,
   draggedPageId: null,
+  tipexMode: false,
+  tipexWidthMode: "medium",
 };
 
 function getPageById(pageId) {
@@ -132,6 +135,7 @@ const els = {
   tabBtnControls: document.getElementById("tab-btn-controls"),
   tabBtnFilter: document.getElementById("tab-btn-filter"),
   tabBtnMore: document.getElementById("tab-btn-more"),
+  controlsScrollCol: document.getElementById("controls-scroll-col"),
   paneControls: document.getElementById("pane-controls"),
   paneFilter: document.getElementById("pane-filter"),
   paneMore: document.getElementById("pane-more"),
@@ -230,6 +234,19 @@ const els = {
   btnFontScaleDec: document.getElementById("btn-font-scale-dec"),
   btnFontScaleInc: document.getElementById("btn-font-scale-inc"),
   btnFontScaleReset: document.getElementById("btn-font-scale-reset"),
+  tipexBox: document.getElementById("tipex-box"),
+  btnTipexToggle: document.getElementById("btn-tipex-toggle"),
+  tipexSubLabel: document.getElementById("tipex-sub-label"),
+  tipexStatusBadge: document.getElementById("tipex-status-badge"),
+  tipexToolsRow: document.getElementById("tipex-tools-row"),
+  tipexWidthGroup: document.getElementById("tipex-width-group"),
+  btnTipexUndo: document.getElementById("btn-tipex-undo"),
+  btnTipexClear: document.getElementById("btn-tipex-clear"),
+  tipexGestureHint: document.getElementById("tipex-gesture-hint"),
+  tipexCursorLayer: document.getElementById("tipex-cursor-layer"),
+  tipexShooter: document.getElementById("tipex-shooter"),
+  tipexDispenserWrap: document.getElementById("tipex-dispenser-wrap"),
+  tipexLiveStrip: document.getElementById("tipex-live-strip"),
   weightGroup: document.getElementById("weight-group"),
   swatchRow: document.getElementById("swatch-row"),
   inkPicker: document.getElementById("ink-picker"),
@@ -1374,6 +1391,13 @@ function switchLeftTab(tabName) {
   els.paneFilter.classList.toggle("hidden", !isFilter);
   if (els.paneMore) els.paneMore.classList.toggle("hidden", !isMore);
 
+  if (els.controlsScrollCol) {
+    els.controlsScrollCol.classList.toggle("is-controls-scroll", isControls);
+  }
+  if (!isControls && state.tipexMode) {
+    setTipexMode(false);
+  }
+
   if (isMore) {
     renderMoreGrid();
     requestAnimationFrame(() => {
@@ -1509,6 +1533,7 @@ function updateSyncLockUI(page = getActivePage()) {
 
   syncStartLineControls();
   updateFontScaleUI(page);
+  updateTipexUI(page);
   updateChaosUI();
   updateButtons();
 }
@@ -1605,6 +1630,7 @@ function resetPaperFieldsToBlank(dst, fromCleanSetup = false) {
   dst.fileName = "";
   dst.paperId = null;
   dst.totalLines = null;
+  dst.tipexStrokes = [];
   dst.previews = { result: null, lines: null, paper: null };
   dst.stats = null;
   dst._paperFromSync = false;
@@ -1996,6 +2022,7 @@ function createPreviewCardElement(page) {
   card.appendChild(body);
 
   card.addEventListener("click", (e) => {
+    if (state.tipexMode) return;
     if (Date.now() < suppressPreviewCardClickUntil) return;
     if (state.activePageId !== page.id) {
       selectPage(page.id, { scrollRight: true });
@@ -2265,6 +2292,7 @@ function scheduleScrollSpy() {
 
   let dragScroll = null;
   els.previewStage.addEventListener("pointerdown", (e) => {
+    if (state.tipexMode) return;
     if (state.pages.length <= 1 || e.button !== 0) return;
     if (e.target.closest("button, input, textarea, select, a")) return;
     scrollSpyTargetPageId = null;
@@ -2389,6 +2417,7 @@ function syncDomFromActivePage() {
   // Style (primary + More font card)
   syncStyleSelectionUI(page);
   updateFontScaleUI(page);
+  updateTipexUI(page);
 
   // Ink weight
   els.weightGroup.querySelectorAll(".pill").forEach((p) => {
@@ -2810,6 +2839,7 @@ function setFile(file) {
   page.fileName = file.name;
   page.paperId = null;
   page.totalLines = null;
+  page.tipexStrokes = [];
   page.stats = null;
   page.previews = { result: null, lines: null, paper: null };
   page._paperFromSync = false;
@@ -3589,6 +3619,7 @@ function runQueuedLiveRenderForPage(pageId) {
         fd.append("variant_prob", String(vm.active ? vm.probUnit : 0));
         fd.append("font_scale", String(fs.unit));
         fd.append("line_flow", String(lf.unit));
+        fd.append("tipex_strokes", serializeTipexStrokes(cur));
         appendFilterParamsFromObj(fd, cur.filter);
         fd.append("start_line", String(clampStartLine(cur.startLine, cur)));
         fd.append("seed", getEffectiveSeedForPage(cur));
@@ -3724,6 +3755,8 @@ function runQueuedLiveRenderForPage(pageId) {
         const varInfo = vmLatest.active ? ` · Variasi ${vmLatest.probPct}%` : "";
         const fsLatest = getEffectiveFontScale(latest);
         const sizeInfo = fsLatest.modified ? ` · Ukuran ${fsLatest.pct}%` : "";
+        const tipexCnt = Array.isArray(latest.tipexStrokes) ? latest.tipexStrokes.length : 0;
+        const tipexInfo = tipexCnt > 0 ? ` · Tipe-X ${tipexCnt}` : "";
         const f = latest.filter;
         const filterInfo =
           f.paperFilter !== "none"
@@ -3734,7 +3767,7 @@ function runQueuedLiveRenderForPage(pageId) {
         latest.stats = {
           linesText: `Baris: ${data.lines_filled} / ${data.lines_detected}`,
           confText: `${(data.paper_method || "cv").toUpperCase()} · ${Math.round(data.paper_confidence * 100)}%`,
-          styleText: `Style: ${state.styleNameById[data.style_used] || data.style_used} · ${data.ink_weight || latest.inkWeight}${sizeInfo} · ${modeLabel}${fatigueInfo}${capsInfo}${flowInfo}${varInfo}${filterInfo}`,
+          styleText: `Style: ${state.styleNameById[data.style_used] || data.style_used} · ${data.ink_weight || latest.inkWeight}${sizeInfo} · ${modeLabel}${fatigueInfo}${capsInfo}${flowInfo}${varInfo}${tipexInfo}${filterInfo}`,
         };
 
         handleRenderLiveFlowResult(latest, reqText, reqGen, data);
@@ -4325,6 +4358,7 @@ async function downloadAsImage() {
         fd.append("variant_prob", String(vmSingle.active ? vmSingle.probUnit : 0));
         fd.append("font_scale", String(fsSingle.unit));
         fd.append("line_flow", String(lfSingle.unit));
+        fd.append("tipex_strokes", serializeTipexStrokes(p));
         appendFilterParamsFromObj(fd, p.filter);
         fd.append("paper_mode", p.mode);
         fd.append("crop_paper", p.cropMode === "original" ? "false" : "true");
@@ -4393,6 +4427,7 @@ async function downloadAsImage() {
             variant_prob: getEffectiveVariantMeta(p).active ? getEffectiveVariantMeta(p).probUnit : 0,
             font_scale: getEffectiveFontScale(p).unit,
             line_flow: getEffectiveLineFlow(p).unit,
+            tipex_strokes: Array.isArray(p.tipexStrokes) ? p.tipexStrokes : [],
             paper_mode: p.mode,
             crop_paper: p.cropMode !== "original",
             start_line: clampStartLine(p.startLine, p),
@@ -4530,7 +4565,7 @@ if (els.btnMoreReload) {
       while (queue.length > 0) {
         const p = queue.shift();
         if (!p) break;
-        if (p.paperId && (p.text.trim() || hasCustomFilterActive(p.filter))) {
+        if (p.paperId && (p.text.trim() || hasCustomFilterActive(p.filter) || (Array.isArray(p.tipexStrokes) && p.tipexStrokes.length > 0))) {
           await flushLiveRenderForPage(p.id);
         } else if (p.file) {
           await detectPaperForPage(p.id, false);
@@ -6981,7 +7016,11 @@ els.btnDetect.addEventListener("click", () => {
 els.btnReloadPreview.addEventListener("click", () => {
   const page = getActivePage();
   if (!page.file) return;
-  if (page.activeTab === "result" && page.text.trim() && page.paperId) {
+  if (
+    page.activeTab === "result" &&
+    page.paperId &&
+    (page.text.trim() || hasCustomFilterActive(page.filter) || (Array.isArray(page.tipexStrokes) && page.tipexStrokes.length > 0))
+  ) {
     setLiveSyncing(true, true);
     triggerLiveRenderForPage(page.id, 0);
   } else {
@@ -8208,9 +8247,413 @@ document.addEventListener("keydown", (e) => {
       closeGuideModal();
     } else if (!els.downloadModal.classList.contains("hidden")) {
       closeDownloadModal();
+    } else if (state.tipexMode) {
+      setTipexMode(false);
+    }
+  } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+    const tag = document.activeElement && document.activeElement.tagName;
+    const isEditable =
+      tag === "INPUT" ||
+      tag === "TEXTAREA" ||
+      (document.activeElement && document.activeElement.isContentEditable);
+    if (!isEditable && state.tipexMode) {
+      const activeP = getActivePage();
+      if (activeP && Array.isArray(activeP.tipexStrokes) && activeP.tipexStrokes.length > 0) {
+        e.preventDefault();
+        undoTipexStroke(activeP.id);
+      }
     }
   }
 });
+
+// ── Tipe-X Kertas Controller (Dispenser Cursor, Shooter Reticle, Mouse & Touchpad 2-Finger) ──
+
+function serializeTipexStrokes(page) {
+  const arr = page && Array.isArray(page.tipexStrokes) ? page.tipexStrokes : [];
+  if (!arr.length) return "[]";
+  return JSON.stringify(arr);
+}
+
+function getTipexWidthRatioForPage(page) {
+  const totalLines = page && Number.isFinite(page.totalLines) && page.totalLines >= 8 ? page.totalLines : 32;
+  const base = Math.max(0.014, Math.min(0.031, 0.72 / totalLines));
+  const scale =
+    state.tipexWidthMode === "thin" ? 0.74 : state.tipexWidthMode === "wide" ? 1.38 : 1.0;
+  return Math.max(0.008, Math.min(0.055, base * scale));
+}
+
+function hideTipexOverlayVisuals() {
+  if (els.tipexCursorLayer) {
+    els.tipexCursorLayer.classList.add("hidden");
+    els.tipexCursorLayer.classList.remove("is-drawing");
+  }
+  if (els.tipexLiveStrip) {
+    els.tipexLiveStrip.classList.add("hidden");
+  }
+}
+
+function updateTipexUI(page = getActivePage()) {
+  if (!els.tipexBox) return;
+  const p = page || getActivePage();
+  const hasPaper = Boolean(p && (p.paperId || p.file));
+  const strokes = p && Array.isArray(p.tipexStrokes) ? p.tipexStrokes : [];
+  const count = strokes.length;
+
+  if (!hasPaper && state.tipexMode) {
+    state.tipexMode = false;
+    document.body.classList.remove("tipex-mode-active");
+    hideTipexOverlayVisuals();
+  }
+
+  const active = Boolean(state.tipexMode && hasPaper);
+  els.tipexBox.classList.toggle("is-active", active);
+  els.tipexBox.classList.toggle("has-strokes", count > 0);
+
+  if (els.btnTipexToggle) {
+    els.btnTipexToggle.disabled = !hasPaper;
+    els.btnTipexToggle.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+  if (els.tipexStatusBadge) {
+    els.tipexStatusBadge.textContent = active ? "AKTIF" : count > 0 ? `${count} pita` : "OFF";
+  }
+  if (els.tipexSubLabel) {
+    if (active) {
+      els.tipexSubLabel.textContent =
+        count > 0
+          ? `${count} pita · Seret lagi di kertas`
+          : "Arahkan shooter & seret di kertas";
+    } else if (count > 0) {
+      els.tipexSubLabel.textContent = `${count} pita putih di bawah tulisan`;
+    } else {
+      els.tipexSubLabel.textContent = "Tempel pita putih lurus di bawah teks";
+    }
+  }
+
+  if (els.tipexToolsRow) {
+    els.tipexToolsRow.classList.toggle("hidden", !active && count === 0);
+  }
+  if (els.tipexGestureHint) {
+    els.tipexGestureHint.classList.toggle("hidden", !active);
+  }
+  if (els.tipexWidthGroup) {
+    els.tipexWidthGroup.querySelectorAll(".pill").forEach((pill) => {
+      pill.classList.toggle("active", pill.dataset.tipexWidth === state.tipexWidthMode);
+    });
+  }
+  if (els.btnTipexUndo) {
+    els.btnTipexUndo.disabled = count === 0;
+  }
+  if (els.btnTipexClear) {
+    els.btnTipexClear.disabled = count === 0;
+  }
+}
+
+function setTipexMode(enabled) {
+  const page = getActivePage();
+  const hasPaper = Boolean(page && (page.paperId || page.file));
+  const next = Boolean(enabled && hasPaper);
+  state.tipexMode = next;
+  document.body.classList.toggle("tipex-mode-active", next);
+  if (!next) {
+    hideTipexOverlayVisuals();
+  } else if (page && page.activeTab !== "result" && page.previews.result) {
+    page.activeTab = "result";
+    syncTabUI();
+    renderActivePreview();
+  }
+  updateTipexUI(page);
+}
+
+function undoTipexStroke(pageId = null) {
+  const page = getPageById(pageId || state.activePageId);
+  if (!page || !Array.isArray(page.tipexStrokes) || page.tipexStrokes.length === 0) return;
+  page.tipexStrokes.pop();
+  updateTipexUI(getActivePage());
+  if (page.paperId) {
+    triggerLiveRenderForPage(page.id, 0);
+  }
+}
+
+function clearTipexStrokes(pageId = null) {
+  const page = getPageById(pageId || state.activePageId);
+  if (!page || !Array.isArray(page.tipexStrokes) || page.tipexStrokes.length === 0) return;
+  page.tipexStrokes = [];
+  updateTipexUI(getActivePage());
+  if (page.paperId) {
+    triggerLiveRenderForPage(page.id, 0);
+  }
+}
+
+(function setupTipexController() {
+  if (!els.previewStage) return;
+
+  if (els.btnTipexToggle) {
+    els.btnTipexToggle.addEventListener("click", () => {
+      setTipexMode(!state.tipexMode);
+    });
+  }
+  if (els.tipexWidthGroup) {
+    els.tipexWidthGroup.addEventListener("click", (e) => {
+      const pill = e.target.closest(".pill[data-tipex-width]");
+      if (!pill) return;
+      const mode = pill.dataset.tipexWidth;
+      if (mode === "thin" || mode === "medium" || mode === "wide") {
+        state.tipexWidthMode = mode;
+        updateTipexUI(getActivePage());
+      }
+    });
+  }
+  if (els.btnTipexUndo) {
+    els.btnTipexUndo.addEventListener("click", () => undoTipexStroke());
+  }
+  if (els.btnTipexClear) {
+    els.btnTipexClear.addEventListener("click", () => clearTipexStrokes());
+  }
+
+  let pointerSession = null;
+
+  const clampNum = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const round4 = (v) => Math.round(v * 10000) / 10000;
+
+  function resolveTipexTargetFromElement(node) {
+    if (!node || !(node instanceof Element)) return null;
+    if (node.id === "preview-img" && !node.classList.contains("hidden")) {
+      const page = getActivePage();
+      if (page && page.paperId) return { img: node, page };
+      return null;
+    }
+    const cardImg = node.classList.contains("preview-card-img") ? node : null;
+    if (cardImg) {
+      const card = cardImg.closest(".preview-page-card[data-page-id]");
+      const page = card ? getPageById(card.dataset.pageId) : null;
+      if (page && page.paperId) return { img: cardImg, page };
+    }
+    return null;
+  }
+
+  function resolveTipexTargetAtPoint(clientX, clientY) {
+    const el = document.elementFromPoint(clientX, clientY);
+    const direct = resolveTipexTargetFromElement(el);
+    if (direct) return direct;
+    // Fallback cek bounding box gambar pratinjau yang aktif
+    if (state.pages.length <= 1 && els.previewImg && !els.previewImg.classList.contains("hidden")) {
+      const r = els.previewImg.getBoundingClientRect();
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+        const page = getActivePage();
+        if (page && page.paperId) return { img: els.previewImg, page };
+      }
+    } else if (els.previewStack) {
+      const imgs = els.previewStack.querySelectorAll("img.preview-card-img");
+      for (const img of imgs) {
+        const r = img.getBoundingClientRect();
+        if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+          const card = img.closest(".preview-page-card[data-page-id]");
+          const page = card ? getPageById(card.dataset.pageId) : null;
+          if (page && page.paperId) return { img, page };
+        }
+      }
+    }
+    return null;
+  }
+
+  function computeTapePxHeight(rect, wRatio) {
+    return Math.max(10, Math.min(68, Math.round(wRatio * Math.max(1, rect.height))));
+  }
+
+  function positionTipexCursor(clientX, clientY, tapePxH, angleDeg = 0, isDrawing = false) {
+    if (!els.tipexCursorLayer) return;
+    if (els.tipexShooter) {
+      els.tipexShooter.style.setProperty("--tipex-h", `${tapePxH}px`);
+      els.tipexShooter.style.transform = `translate(-1px, -50%) rotate(${angleDeg.toFixed(2)}deg)`;
+    }
+    els.tipexCursorLayer.style.transform = `translate3d(${clientX.toFixed(1)}px, ${clientY.toFixed(1)}px, 0)`;
+    els.tipexCursorLayer.classList.toggle("is-drawing", Boolean(isDrawing));
+    els.tipexCursorLayer.classList.remove("hidden");
+  }
+
+  function renderTipexLiveStrip(x0, y0, x1, y1, tapePxH) {
+    if (!els.tipexLiveStrip) return;
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const len = Math.hypot(dx, dy);
+    if (len < 3) {
+      els.tipexLiveStrip.classList.add("hidden");
+      return;
+    }
+    const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+    els.tipexLiveStrip.style.width = `${len.toFixed(1)}px`;
+    els.tipexLiveStrip.style.height = `${tapePxH}px`;
+    els.tipexLiveStrip.style.transform = `translate3d(${x0.toFixed(1)}px, ${(y0 - tapePxH / 2).toFixed(1)}px, 0) rotate(${angleDeg.toFixed(2)}deg)`;
+    els.tipexLiveStrip.classList.remove("hidden");
+  }
+
+  function createDragSession(target, startClientX, startClientY) {
+    const rect = target.img.getBoundingClientRect();
+    const wRatio = getTipexWidthRatioForPage(target.page);
+    const tapePxH = computeTapePxHeight(rect, wRatio);
+    const sx = clampNum(startClientX, rect.left, rect.right);
+    const sy = clampNum(startClientY, rect.top, rect.bottom);
+    return {
+      img: target.img,
+      page: target.page,
+      rect,
+      wRatio,
+      tapePxH,
+      startX: sx,
+      startY: sy,
+      rawX: sx,
+      rawY: sy,
+      endX: sx,
+      endY: sy,
+      angleDeg: 0,
+      hasMoved: false,
+    };
+  }
+
+  function updateDragSessionEndpoint(session, rawClientX, rawClientY, shiftKey = false) {
+    const r = session.rect;
+    const cx = clampNum(rawClientX, r.left, r.right);
+    const cy = shiftKey ? session.startY : clampNum(rawClientY, r.top, r.bottom);
+    session.rawX = cx;
+    session.rawY = cy;
+
+    // Anti-jitter EMA stabilization agar gerak selalu lurus bebas getar di sudut mana pun
+    const rawDist = Math.hypot(cx - session.startX, cy - session.startY);
+    if (!session.hasMoved || rawDist < 8) {
+      session.endX = cx;
+      session.endY = cy;
+    } else {
+      const alpha = 0.36;
+      session.endX = session.endX + (cx - session.endX) * alpha;
+      session.endY = session.endY + (cy - session.endY) * alpha;
+    }
+    session.hasMoved = true;
+
+    const dx = session.endX - session.startX;
+    const dy = session.endY - session.startY;
+    const dist = Math.hypot(dx, dy);
+    session.angleDeg = dist >= 4 ? (Math.atan2(dy, dx) * 180) / Math.PI : 0;
+
+    renderTipexLiveStrip(session.startX, session.startY, session.endX, session.endY, session.tapePxH);
+    positionTipexCursor(session.endX, session.endY, session.tapePxH, session.angleDeg, true);
+  }
+
+  function commitDragSession(session) {
+    if (els.tipexLiveStrip) els.tipexLiveStrip.classList.add("hidden");
+    if (!session || !session.page) return false;
+
+    const r = session.rect;
+    if (r.width <= 4 || r.height <= 4) return false;
+
+    // Gunakan endpoint stabil yang lurus sempurna (x0,y0 -> x1,y1)
+    const pxLen = Math.hypot(session.endX - session.startX, session.endY - session.startY);
+    if (pxLen < 6) return false;
+
+    const x0 = clampNum((session.startX - r.left) / r.width, 0, 1);
+    const y0 = clampNum((session.startY - r.top) / r.height, 0, 1);
+    const x1 = clampNum((session.endX - r.left) / r.width, 0, 1);
+    const y1 = clampNum((session.endY - r.top) / r.height, 0, 1);
+    if (Math.hypot(x1 - x0, y1 - y0) < 0.005) return false;
+
+    const page = getPageById(session.page.id);
+    if (!page || !page.paperId) return false;
+    if (!Array.isArray(page.tipexStrokes)) page.tipexStrokes = [];
+    if (page.tipexStrokes.length >= 120) {
+      page.tipexStrokes.shift();
+    }
+    page.tipexStrokes.push({
+      x0: round4(x0),
+      y0: round4(y0),
+      x1: round4(x1),
+      y1: round4(y1),
+      w: round4(session.wRatio),
+    });
+
+    page.activeTab = "result";
+    suppressPreviewCardClickUntil = Date.now() + 200;
+    if (page.id === state.activePageId) {
+      syncTabUI();
+    }
+    updateTipexUI(getActivePage());
+    triggerLiveRenderForPage(page.id, 0);
+    return true;
+  }
+
+  function cancelAllTipexSessions() {
+    pointerSession = null;
+    if (els.tipexLiveStrip) els.tipexLiveStrip.classList.add("hidden");
+    if (els.tipexCursorLayer) els.tipexCursorLayer.classList.remove("is-drawing");
+  }
+
+  // Hover tracking untuk Dispenser Cursor + Shooter Reticle
+  els.previewStage.addEventListener("pointermove", (e) => {
+    if (!state.tipexMode) return;
+    if (pointerSession) return;
+    const target = resolveTipexTargetAtPoint(e.clientX, e.clientY);
+    if (!target) {
+      if (els.tipexCursorLayer) els.tipexCursorLayer.classList.add("hidden");
+      return;
+    }
+    const rect = target.img.getBoundingClientRect();
+    const wRatio = getTipexWidthRatioForPage(target.page);
+    const tapePxH = computeTapePxHeight(rect, wRatio);
+    positionTipexCursor(e.clientX, e.clientY, tapePxH, 0, false);
+  });
+
+  els.previewStage.addEventListener("pointerleave", () => {
+    if (!pointerSession) {
+      if (els.tipexCursorLayer) els.tipexCursorLayer.classList.add("hidden");
+    }
+  });
+
+  // Mouse klik kiri + seret, serta Touchpad tap 1 jari 2× lalu tahan + seret (keduanya button 0)
+  els.previewStage.addEventListener("pointerdown", (e) => {
+    if (!state.tipexMode) return;
+    if (e.button !== 0) return;
+    const target = resolveTipexTargetAtPoint(e.clientX, e.clientY);
+    if (!target) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    pointerSession = createDragSession(target, e.clientX, e.clientY);
+    pointerSession.pointerId = e.pointerId;
+    positionTipexCursor(pointerSession.startX, pointerSession.startY, pointerSession.tapePxH, 0, true);
+  });
+
+  window.addEventListener("pointermove", (e) => {
+    if (!pointerSession || e.pointerId !== pointerSession.pointerId) return;
+    updateDragSessionEndpoint(pointerSession, e.clientX, e.clientY, e.shiftKey);
+  });
+
+  const finishPointerDrag = (e) => {
+    if (!pointerSession || e.pointerId !== pointerSession.pointerId) return;
+    const session = pointerSession;
+    pointerSession = null;
+    if (e.type !== "pointercancel") {
+      updateDragSessionEndpoint(session, e.clientX, e.clientY, e.shiftKey);
+      commitDragSession(session);
+    } else if (els.tipexLiveStrip) {
+      els.tipexLiveStrip.classList.add("hidden");
+    }
+    if (state.tipexMode) {
+      const hoverTarget = resolveTipexTargetAtPoint(e.clientX, e.clientY);
+      if (hoverTarget) {
+        const r = hoverTarget.img.getBoundingClientRect();
+        const tapePxH = computeTapePxHeight(r, getTipexWidthRatioForPage(hoverTarget.page));
+        positionTipexCursor(e.clientX, e.clientY, tapePxH, 0, false);
+      } else {
+        hideTipexOverlayVisuals();
+      }
+    } else {
+      hideTipexOverlayVisuals();
+    }
+  };
+  window.addEventListener("pointerup", finishPointerDrag);
+  window.addEventListener("pointercancel", finishPointerDrag);
+
+  window.addEventListener("blur", cancelAllTipexSessions);
+})();
 
 async function handleDeletedCustomStyle(styleId) {
   const affectedPages = state.pages.filter((p) => p.styleName === styleId);
@@ -8235,6 +8678,10 @@ window.HWApp = {
   syncStyleSelectionUI,
   openMoreFontsModal,
   closeMoreFontsModal,
+  setTipexMode,
+  undoTipexStroke,
+  clearTipexStrokes,
+  updateTipexUI,
   showError,
   getRenderQueueMetrics: () => ({
     maxConcurrent: liveRenderMetrics.maxConcurrent,
